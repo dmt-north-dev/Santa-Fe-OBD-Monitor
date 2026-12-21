@@ -141,6 +141,7 @@ export interface EngineHoursState {
 export type FloatingPillTheme = 'auto' | 'dark' | 'light' | 'glass' | 'accent';
 export type FloatingPillVisibility = 'background' | 'always';
 export type FloatingPillContentMode = 'hours' | 'temps' | 'mix';
+export type FloatingPillSizeMode = 'compact' | 'enlarged';
 export type WarmupTargetTempC = 40 | 50 | 60;
 
 export interface DashboardSettings {
@@ -159,7 +160,9 @@ export interface DashboardSettings {
   floatingPillEnabled: boolean;
   floatingPillTheme: FloatingPillTheme;
   floatingPillVisibility: FloatingPillVisibility;
+  floatingPillHazards: boolean;
   floatingPillContentMode: FloatingPillContentMode;
+  floatingPillSizeMode: FloatingPillSizeMode;
   floatingPillLongPressCycle: boolean;
   floatingPillAlertEscalation: boolean;
   floatingPillAlertSound: boolean;

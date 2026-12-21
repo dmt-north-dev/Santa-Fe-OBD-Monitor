@@ -2,10 +2,14 @@ package com.northdevstudio.santafeobd
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -14,6 +18,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import com.northdevstudio.santafeobd.camera.CameraRuntime
 import com.northdevstudio.santafeobd.data.transport.UsbCh340Transport
 import org.json.JSONObject
 
@@ -64,6 +69,14 @@ object ObdSession {
     @Volatile
     var tripFileSaver: ((fileName: String, mimeType: String, bytes: ByteArray) -> Boolean)? = null
 
+    /** Requests runtime location permissions (or opens app settings); owned by MainActivity. */
+    @Volatile
+    var locationPermissionRequester: (() -> Boolean)? = null
+
+    /** Opens the system document picker for a local camera JSON import; owned by MainActivity. */
+    @Volatile
+    var cameraDbImporter: (() -> Boolean)? = null
+
     /** True while the web layer reports a running engine (rpm >= 300). Drives the service wakelock. */
     @Volatile
     var engineActive: Boolean = false
@@ -75,6 +88,9 @@ object ObdSession {
 
     private var webView: WebView? = null
     private var nativeBridge: NativeObdBridge? = null
+    private var cameraRuntime: CameraRuntime? = null
+    private var backgroundSpeedPoller: BackgroundSpeedPoller? = null
+    private var appContextRef: Context? = null
 
     @Volatile
     private var pendingTab: String? = null
@@ -82,11 +98,18 @@ object ObdSession {
     @Volatile
     private var pendingPillMode: String? = null
 
+    @Volatile
+    private var pendingGpsStatusJson: String? = null
+
+    @Volatile
+    private var pendingCameraStateJson: String? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     fun ensureStarted(context: Context): WebView {
         checkMainThread()
         val app = context.applicationContext
         webView?.let { return it }
+        appContextRef = app
 
         val cacheResult = WebViewCacheCleaner.cleanIfApkUpdated(app, PREFS_NAME)
 
@@ -113,13 +136,71 @@ object ObdSession {
         bridge.onSaveTripFile = { fileName, mimeType, bytes ->
             tripFileSaver?.invoke(fileName, mimeType, bytes) ?: false
         }
+        val runtime = CameraRuntime(
+            context = app,
+            uiVisibleProvider = { isUiVisible },
+            onStatusJsonChanged = { json -> notifyGpsStatusChanged(json) },
+            onCameraStateJsonChanged = { json -> notifyCameraStateChanged(json) },
+        )
+        cameraRuntime = runtime
+        bridge.onGetGpsStatus = { cameraRuntime?.currentStatusJson().orEmpty() }
+        bridge.onRequestLocationPermission = { locationPermissionRequester?.invoke() ?: false }
+        bridge.onOpenLocationSettings = { openLocationSettings(app) }
+        bridge.onRefreshCameraDb = { cameraRuntime?.refreshDatabase(force = true) ?: false }
+        bridge.onGetCameraState = { cameraRuntime?.currentStateJson().orEmpty() }
+        bridge.onSetCameraEnabled = { enabled -> cameraRuntime?.setEnabled(enabled) ?: false }
+        bridge.onSetCameraToleranceKmh = { toleranceKmh -> cameraRuntime?.setToleranceKmh(toleranceKmh) ?: false }
+        bridge.onSetCameraPillOverspeed = { enabled -> cameraRuntime?.setFloatingPillOverspeed(enabled) ?: false }
+        bridge.onSetCameraSoundEnabled = { enabled -> cameraRuntime?.setCameraSoundEnabled(enabled) ?: false }
+        bridge.onSetCameraHazardSoundEnabled = { enabled -> cameraRuntime?.setHazardSoundEnabled(enabled) ?: false }
+        bridge.onSetCameraSoundVolume = { volume -> cameraRuntime?.setSoundVolumePercent(volume) ?: false }
+        bridge.onSetCameraSoundDuckMusic = { enabled -> cameraRuntime?.setSoundDuckMusic(enabled) ?: false }
+        bridge.onSetCameraSoundChannel = { channel -> cameraRuntime?.setSoundChannel(channel) ?: false }
+        bridge.onSetCameraWarnWithoutOverspeed = { enabled -> cameraRuntime?.setWarnWithoutOverspeed(enabled) ?: false }
+        bridge.onPlayCameraSoundTest = { scenario -> cameraRuntime?.playSoundTest(scenario) ?: false }
+        bridge.onSaveCameraFeedUrl = { url -> cameraRuntime?.saveFeedUrl(url) ?: false }
+        bridge.onImportCameraDb = { cameraDbImporter?.invoke() ?: false }
+        val speedProbe = if (BuildConfig.DEBUG) ObdSpeedProbe() else null
+        bridge.onSpeedSample = { command, speedKmh, _ ->
+            runtime.onSpeedSample(speedKmh)
+            if (speedProbe != null) {
+                Log.d(
+                    ObdSpeedProbe.LOG_TAG,
+                    speedProbe.formatSample(
+                        command = command,
+                        elapsedMs = SystemClock.elapsedRealtime(),
+                        speedKmh = speedKmh,
+                        uiVisible = isUiVisible,
+                        engineActive = engineActive,
+                    ),
+                )
+            }
+        }
         nativeBridge = bridge
+        val speedPoller = BackgroundSpeedPoller(
+            shouldPoll = {
+                BackgroundSpeedPolling.shouldPoll(
+                    uiVisible = isUiVisible,
+                    cameraEnabled = runtime.settings.enabled,
+                    adapterAttached = bridge.hasAdapter(),
+                    engineActive = engineActive,
+                    jsSpeedFresh = BackgroundSpeedPolling.isJsSpeedFresh(
+                        lastSampleMs = bridge.lastJsSpeedSampleElapsedMs(),
+                        nowMs = SystemClock.elapsedRealtime(),
+                    ),
+                )
+            },
+            pollSpeed = { bridge.pollSpeedWhileHidden() },
+        )
+        backgroundSpeedPoller = speedPoller
 
         loadProgress = 0
         isPageFinished = false
         isAppReady = false
         pendingTab = null
         pendingPillMode = null
+        pendingGpsStatusJson = null
+        pendingCameraStateJson = null
 
         val created = createWebView(app, loader, clearHttpCache = cacheResult.cleaned)
         created.addJavascriptInterface(bridge, NATIVE_BRIDGE_NAME)
@@ -127,6 +208,8 @@ object ObdSession {
         resumeCoordinator.resetSession()
         val versionedUrl = "$APP_ASSETS_URL?v=${Uri.encode(cacheResult.stamp)}"
         created.loadUrl(versionedUrl)
+        runtime.start()
+        speedPoller.start()
         return created
     }
 
@@ -138,6 +221,24 @@ object ObdSession {
     fun setUiVisible(visible: Boolean) {
         if (resumeCoordinator.onUiVisibleChanged(visible)) {
             resumeBridge()
+        }
+        cameraRuntime?.onUiVisibilityChanged(visible)
+    }
+
+    fun onLocationPermissionChanged() {
+        mainHandler.post {
+            cameraRuntime?.onPermissionOrSettingsChanged()
+        }
+    }
+
+    private fun openLocationSettings(appContext: Context) {
+        mainHandler.post {
+            runCatching {
+                val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(intent)
+            }
         }
     }
 
@@ -209,6 +310,67 @@ object ObdSession {
         )
     }
 
+    private fun notifyGpsStatusChanged(json: String) {
+        if (json.isBlank()) return
+        mainHandler.post {
+            checkMainThread()
+            pendingGpsStatusJson = json
+            deliverPendingGpsStatus()
+        }
+    }
+
+    private fun deliverPendingGpsStatus() {
+        checkMainThread()
+        val payload = pendingGpsStatusJson ?: return
+        val view = webView ?: return
+        if (!isPageFinished) return
+        pendingGpsStatusJson = null
+        val literal = JSONObject.quote(payload)
+        view.evaluateJavascript(
+            "(function(){try{var s=$literal;" +
+                "if(typeof window.__SANTA_FE_GPS_STATE__==='function'){window.__SANTA_FE_GPS_STATE__(s);return 'delivered';}" +
+                "window.__SANTA_FE_PENDING_GPS_STATE__=s;return 'queued';}catch(e){return 'error:'+e;}})()",
+            null,
+        )
+    }
+
+    private fun notifyCameraStateChanged(json: String) {
+        if (json.isBlank()) return
+        mainHandler.post {
+            checkMainThread()
+            pendingCameraStateJson = json
+            deliverPendingCameraState()
+        }
+    }
+
+    private fun deliverPendingCameraState() {
+        checkMainThread()
+        val payload = pendingCameraStateJson ?: return
+        val view = webView ?: return
+        if (!isPageFinished) return
+        pendingCameraStateJson = null
+        val literal = JSONObject.quote(payload)
+        view.evaluateJavascript(
+            "(function(){try{var s=$literal;" +
+                "if(typeof window.__SANTA_FE_CAMERA_STATE__==='function'){window.__SANTA_FE_CAMERA_STATE__(s);return 'delivered';}" +
+                "window.__SANTA_FE_PENDING_CAMERA_STATE__=s;return 'queued';}catch(e){return 'error:'+e;}})()",
+            null,
+        )
+    }
+
+    /** Imports a camera feed JSON chosen via the system document picker; owned by MainActivity. */
+    fun importCameraDb(uri: Uri) {
+        mainHandler.post {
+            val runtime = cameraRuntime ?: return@post
+            val app = appContextRef ?: return@post
+            val resolver = app.contentResolver
+            runtime.importDatabase {
+                resolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Не удалось открыть выбранный файл")
+            }
+        }
+    }
+
     private fun onEngineState(active: Boolean) {
         if (engineActive == active) return
         engineActive = active
@@ -221,6 +383,8 @@ object ObdSession {
         mainHandler.post {
             deliverPendingTab()
             deliverPendingPillMode()
+            deliverPendingGpsStatus()
+            deliverPendingCameraState()
             val listener = startupListener
             if (listener != null) {
                 listener.onAppReady()
@@ -282,6 +446,10 @@ object ObdSession {
         if (isUiVisible) return
         mainHandler.postDelayed({
             if (isUiVisible || webView !== view) return@postDelayed
+            backgroundSpeedPoller?.stop()
+            backgroundSpeedPoller = null
+            cameraRuntime?.stop()
+            cameraRuntime = null
             nativeBridge?.dispose()
             nativeBridge = null
             webView = null
@@ -291,6 +459,8 @@ object ObdSession {
             isAppReady = false
             engineActive = false
             pendingPillMode = null
+            pendingGpsStatusJson = null
+            pendingCameraStateJson = null
             (view.parent as? android.view.ViewGroup)?.removeView(view)
             view.destroy()
         }, SHUTDOWN_FLUSH_DELAY_MS)
@@ -385,6 +555,8 @@ object ObdSession {
                     startupListener?.onPageFinished()
                     deliverPendingTab()
                     deliverPendingPillMode()
+                    deliverPendingGpsStatus()
+                    deliverPendingCameraState()
                     if (resumeCoordinator.onPageLoaded()) {
                         resumeBridge()
                     }

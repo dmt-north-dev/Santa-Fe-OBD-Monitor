@@ -3,6 +3,7 @@ package com.northdevstudio.santafeobd
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import androidx.core.content.FileProvider
 import java.io.File
@@ -61,6 +62,78 @@ class NativeObdBridge(
     @Volatile
     var onSaveTripFile: ((fileName: String, mimeType: String, bytes: ByteArray) -> Boolean)? = null
 
+    /** Optional hook fired on every completed 010D speed transaction (passive sniffer & F0 probe). */
+    @Volatile
+    var onSpeedSample: (command: String, speedKmh: Int?, rawResponse: String) -> Unit = { _, _, _ -> Unit }
+
+    /** Optional hook returning the latest serialized GPS + camera DB status JSON. */
+    @Volatile
+    var onGetGpsStatus: () -> String = { "" }
+
+    /** Optional hook requesting Android location runtime permissions; owned by MainActivity. */
+    @Volatile
+    var onRequestLocationPermission: (() -> Boolean)? = null
+
+    /** Optional hook opening Android system location settings. */
+    @Volatile
+    var onOpenLocationSettings: () -> Unit = {}
+
+    /** Optional hook triggering a manual camera database refresh. */
+    @Volatile
+    var onRefreshCameraDb: () -> Boolean = { false }
+
+    /** Optional hook returning the latest serialized camera settings + alert state JSON. */
+    @Volatile
+    var onGetCameraState: () -> String = { "" }
+
+    /** Optional hook toggling camera zones; returns false when rejected. */
+    @Volatile
+    var onSetCameraEnabled: (Boolean) -> Boolean = { true }
+
+    /** Optional hook changing the overspeed grace (0/10/15/20 km/h); returns false on invalid value. */
+    @Volatile
+    var onSetCameraToleranceKmh: (Int) -> Boolean = { false }
+
+    /** Optional hook toggling overspeed indication on the floating pill. */
+    @Volatile
+    var onSetCameraPillOverspeed: (Boolean) -> Boolean = { true }
+
+    /** Optional hook saving/clearing the camera feed URL override; returns false on disallowed URL. */
+    @Volatile
+    var onSaveCameraFeedUrl: (String) -> Boolean = { false }
+
+    /** Optional hook opening the document picker to import a local camera JSON; owned by MainActivity. */
+    @Volatile
+    var onImportCameraDb: (() -> Boolean)? = null
+
+    /** Optional hook toggling audible camera zone cues. */
+    @Volatile
+    var onSetCameraSoundEnabled: (Boolean) -> Boolean = { true }
+
+    /** Optional hook toggling audible hazard cues. */
+    @Volatile
+    var onSetCameraHazardSoundEnabled: (Boolean) -> Boolean = { true }
+
+    /** Optional hook changing alert volume (0..100); returns false for invalid values. */
+    @Volatile
+    var onSetCameraSoundVolume: (Int) -> Boolean = { false }
+
+    /** Optional hook toggling transient audio focus ducking for alerts. */
+    @Volatile
+    var onSetCameraSoundDuckMusic: (Boolean) -> Boolean = { true }
+
+    /** Optional hook changing alert output channel (main/bluetooth/speaker); returns false for unknown values. */
+    @Volatile
+    var onSetCameraSoundChannel: (String) -> Boolean = { false }
+
+    /** Optional hook toggling soft camera warnings without overspeed. */
+    @Volatile
+    var onSetCameraWarnWithoutOverspeed: (Boolean) -> Boolean = { true }
+
+    /** Optional hook playing a test cue for the given scenario; returns false when rejected. */
+    @Volatile
+    var onPlayCameraSoundTest: (String) -> Boolean = { false }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioMutex = Mutex()
     private val stateLock = Any()
@@ -68,11 +141,58 @@ class NativeObdBridge(
     private var activeConnect: Job? = null
     private var activeRead: Job? = null
 
+    /** Monotonic clock used to timestamp fresh JS 010D samples; injectable for JVM tests. */
+    internal var elapsedClockMs: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+    }
+
+    @Volatile
+    private var lastJsSpeedSampleAtMs: Long = 0L
+
+    @Volatile
+    private var lastJsHeader: String? = null
+
+    private val headerCommandPattern = Regex("^ATSH\\s+([0-9A-F]{3,8})$")
+
+    fun lastJsSpeedSampleElapsedMs(): Long = lastJsSpeedSampleAtMs
+
+    private fun trackJsHeaderCommand(text: String) {
+        val normalized = text.trim().uppercase()
+        val headerMatch = headerCommandPattern.matchEntire(normalized)
+        if (headerMatch != null) {
+            lastJsHeader = headerMatch.groupValues[1]
+            return
+        }
+        if (normalized == "ATZ" || normalized == "ATD" || normalized == "ATWS") {
+            lastJsHeader = null
+        }
+    }
+
+    private suspend fun restoreJsHeaderLocked() {
+        val jsHeader = lastJsHeader ?: return
+        if (jsHeader.equals(BackgroundSpeedPolling.ENGINE_HEADER, ignoreCase = true)) return
+        val restoreCommand = "ATSH $jsHeader\r"
+        runCatching {
+            ObdReadOnlyPolicy.assertAllowed(restoreCommand)
+            transport.write(restoreCommand.toByteArray(Charsets.US_ASCII))
+            val restoreResponse = transport.readUntilPrompt(
+                prompt = '>',
+                timeoutMs = BackgroundSpeedPolling.HEADER_TIMEOUT_MS,
+            )
+            if (restoreResponse.contains('?')) {
+                throw IllegalStateException("ELM327 отклонил восстановление заголовка: $restoreResponse")
+            }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+        }
+    }
+
     @JavascriptInterface
     fun connect(requestId: String, baudRate: Int) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             runBridgeCall(requestId) {
                 val result = ioMutex.withLock {
+                    lastJsHeader = null
                     transport.connect(baudRate)
                 }
                 result.exceptionOrNull()?.let { throw it }
@@ -107,6 +227,7 @@ class NativeObdBridge(
         scope.launch {
             runBridgeCall(requestId) {
                 ioMutex.withLock {
+                    lastJsHeader = null
                     transport.disconnect()
                 }
                 ""
@@ -163,13 +284,26 @@ class NativeObdBridge(
                 ObdReadOnlyPolicy.assertAllowed(text)
                 val promptChar = prompt.firstOrNull() ?: '>'
                 val readTimeoutMs = timeoutMs.toLong().coerceAtLeast(1L)
-                ioMutex.withLock {
+                val response = ioMutex.withLock {
                     transport.write(text.toByteArray(Charsets.US_ASCII))
-                    transport.readUntilPrompt(
+                    val read = transport.readUntilPrompt(
                         prompt = promptChar,
                         timeoutMs = readTimeoutMs,
                     )
+                    trackJsHeaderCommand(text)
+                    read
                 }
+                if (ObdSpeedProbe.isSpeedPidCommand(text)) {
+                    lastJsSpeedSampleAtMs = elapsedClockMs()
+                    runCatching {
+                        onSpeedSample(
+                            ObdSpeedProbe.normalizeCommand(text),
+                            ObdSpeedProbe.parseSpeedKmh(response),
+                            response,
+                        )
+                    }
+                }
+                response
             }
         }
         job.invokeOnCompletion { cause ->
@@ -187,6 +321,43 @@ class NativeObdBridge(
             activeRead = job
         }
         job.start()
+    }
+
+    /**
+     * Sends ATSH 7E0 + 010D under one IO lock for the hidden-UI background poller.
+     * Keeps the read-only policy and feeds the same [onSpeedSample] hook as JS polling.
+     */
+    suspend fun pollSpeedWhileHidden() {
+        val headerCommand = "ATSH ${BackgroundSpeedPolling.ENGINE_HEADER}\r"
+        val speedCommand = "${BackgroundSpeedPolling.SPEED_PID}\r"
+        ObdReadOnlyPolicy.assertAllowed(headerCommand + speedCommand)
+        val response = ioMutex.withLock {
+            transport.write(headerCommand.toByteArray(Charsets.US_ASCII))
+            val headerResponse = transport.readUntilPrompt(
+                prompt = '>',
+                timeoutMs = BackgroundSpeedPolling.HEADER_TIMEOUT_MS,
+            )
+            if (headerResponse.contains('?')) {
+                throw IllegalStateException("ELM327 отклонил смену заголовка: $headerResponse")
+            }
+            val speedResponse = try {
+                transport.write(speedCommand.toByteArray(Charsets.US_ASCII))
+                transport.readUntilPrompt(
+                    prompt = '>',
+                    timeoutMs = BackgroundSpeedPolling.SPEED_TIMEOUT_MS,
+                )
+            } finally {
+                restoreJsHeaderLocked()
+            }
+            speedResponse
+        }
+        runCatching {
+            onSpeedSample(
+                BackgroundSpeedPolling.SPEED_PID,
+                ObdSpeedProbe.parseSpeedKmh(response),
+                response,
+            )
+        }
     }
 
     @JavascriptInterface
@@ -299,6 +470,110 @@ class NativeObdBridge(
                 bytes,
             )
         }.getOrDefault(false)
+    }
+
+    /** Returns the latest GPS and camera database status JSON for the TopBar pill/popover; not an OBD command. */
+    @JavascriptInterface
+    fun getGpsStatusJson(): String {
+        return runCatching { onGetGpsStatus() }.getOrDefault("")
+    }
+
+    /** Triggers the Android runtime location permission prompt (or app settings if permanently denied); not an OBD command. */
+    @JavascriptInterface
+    fun requestLocationPermission(): Boolean {
+        val requester = onRequestLocationPermission ?: return false
+        return runCatching { requester() }.getOrDefault(false)
+    }
+
+    /** Opens Android system location settings so the user can enable GPS; not an OBD command. */
+    @JavascriptInterface
+    fun openLocationSettings() {
+        runCatching { onOpenLocationSettings() }
+    }
+
+    /** Triggers a manual camera database refresh when a feed URL is configured; not an OBD command. */
+    @JavascriptInterface
+    fun refreshCameraDb(): Boolean {
+        return runCatching { onRefreshCameraDb() }.getOrDefault(false)
+    }
+
+    /** Returns the latest camera settings + zone alert state JSON; not an OBD command. */
+    @JavascriptInterface
+    fun getCameraStateJson(): String {
+        return runCatching { onGetCameraState() }.getOrDefault("")
+    }
+
+    /** Enables or disables camera zones; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraEnabled(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraEnabled(enabled) }.getOrDefault(false)
+    }
+
+    /** Sets overspeed grace to 0, 10, 15 or 20 km/h; returns false for any other value. */
+    @JavascriptInterface
+    fun setCameraToleranceKmh(toleranceKmh: Int): Boolean {
+        return runCatching { onSetCameraToleranceKmh(toleranceKmh) }.getOrDefault(false)
+    }
+
+    /** Enables or disables overspeed indication on the floating pill; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraPillOverspeed(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraPillOverspeed(enabled) }.getOrDefault(false)
+    }
+
+    /** Saves a custom camera feed URL (https or loopback http); empty clears the override. */
+    @JavascriptInterface
+    fun saveCameraFeedUrl(url: String): Boolean {
+        return runCatching { onSaveCameraFeedUrl(url) }.getOrDefault(false)
+    }
+
+    /** Opens the system document picker to import a local camera JSON file; not an OBD command. */
+    @JavascriptInterface
+    fun importCameraDb(): Boolean {
+        val importer = onImportCameraDb ?: return false
+        return runCatching { importer() }.getOrDefault(false)
+    }
+
+    /** Toggles audible camera zone cues; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraSoundEnabled(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraSoundEnabled(enabled) }.getOrDefault(false)
+    }
+
+    /** Toggles audible hazard cues; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraHazardSoundEnabled(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraHazardSoundEnabled(enabled) }.getOrDefault(false)
+    }
+
+    /** Sets alert volume from 0 to 100; returns false for any other value. */
+    @JavascriptInterface
+    fun setCameraSoundVolume(volumePercent: Int): Boolean {
+        return runCatching { onSetCameraSoundVolume(volumePercent) }.getOrDefault(false)
+    }
+
+    /** Toggles transient audio focus ducking while alerts play; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraSoundDuckMusic(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraSoundDuckMusic(enabled) }.getOrDefault(false)
+    }
+
+    /** Sets alert output channel to main, bluetooth or speaker; returns false otherwise. */
+    @JavascriptInterface
+    fun setCameraSoundChannel(channel: String): Boolean {
+        return runCatching { onSetCameraSoundChannel(channel) }.getOrDefault(false)
+    }
+
+    /** Toggles soft camera warnings when speed is within the limit; not an OBD command. */
+    @JavascriptInterface
+    fun setCameraWarnWithoutOverspeed(enabled: Boolean): Boolean {
+        return runCatching { onSetCameraWarnWithoutOverspeed(enabled) }.getOrDefault(false)
+    }
+
+    /** Plays a test alert cue: test, camera_in_zone, overspeed or hazard; not an OBD command. */
+    @JavascriptInterface
+    fun playCameraSoundTest(scenario: String): Boolean {
+        return runCatching { onPlayCameraSoundTest(scenario) }.getOrDefault(false)
     }
 
     fun dispose() {

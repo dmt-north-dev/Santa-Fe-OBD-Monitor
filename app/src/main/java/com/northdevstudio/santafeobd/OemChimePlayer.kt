@@ -25,9 +25,11 @@ import kotlin.math.sin
  */
 object OemChimePlayer {
     private const val SAMPLE_RATE = 44100
-    private const val FADE_IN_MS = 15
+    private const val FADE_IN_MS = 8
     private const val FOCUS_RELEASE_DELAY_MS = 500L
-    private const val MASTER_GAIN = 0.58
+    private const val MASTER_GAIN = 0.9
+    private const val SUSTAIN_RATIO = 0.5
+    private const val RELEASE_DECAY = 1.7
 
     private data class Segment(val freqHz: Double, val durationMs: Int)
 
@@ -120,7 +122,7 @@ object OemChimePlayer {
             .build()
     }
 
-    /** 16-bit mono PCM: fundamental + 2nd harmonic, 15 ms fade-in, soft exponential decay. */
+    /** 16-bit mono PCM: fundamental + 2nd harmonic, 8 ms fade-in, 50% sustain, soft release decay. */
     private fun synthesize(kind: String): ShortArray {
         val segments = when (kind) {
             "crit" -> listOf(
@@ -135,8 +137,8 @@ object OemChimePlayer {
             )
             else -> listOf(Segment(659.25, 240))
         }
-        val fundamentalMix = if (kind == "ready") 0.84 else 0.82
-        val harmonicMix = if (kind == "ready") 0.16 else 0.18
+        val fundamentalMix = 0.78
+        val harmonicMix = 0.22
         val totalSamples = segments.sumOf { it.durationMs * SAMPLE_RATE / 1000 }
         val pcm = ShortArray(totalSamples)
         var offset = 0
@@ -144,14 +146,19 @@ object OemChimePlayer {
             val count = segment.durationMs * SAMPLE_RATE / 1000
             if (segment.freqHz > 0.0 && count > 0) {
                 val fadeInSamples = max(1, FADE_IN_MS * SAMPLE_RATE / 1000)
-                val decaySpan = count * 0.55
+                val sustainEnd = max(fadeInSamples, (count * SUSTAIN_RATIO).toInt())
+                val releaseSpan = max(1, count - sustainEnd)
                 for (i in 0 until count) {
                     val t = i.toDouble() / SAMPLE_RATE
                     val wave =
                         sin(2.0 * PI * segment.freqHz * t) * fundamentalMix +
                             sin(2.0 * PI * segment.freqHz * 2.0 * t) * harmonicMix
                     val attack = if (i < fadeInSamples) i.toDouble() / fadeInSamples else 1.0
-                    val decay = exp(-3.6 * i.toDouble() / decaySpan)
+                    val decay = if (i < sustainEnd) {
+                        1.0
+                    } else {
+                        exp(-RELEASE_DECAY * (i - sustainEnd).toDouble() / releaseSpan)
+                    }
                     val sample = wave * attack * decay * MASTER_GAIN * Short.MAX_VALUE
                     pcm[offset + i] = sample.roundToInt().coerceIn(-32768, 32767).toShort()
                 }
@@ -216,7 +223,7 @@ object OemChimePlayer {
 
     private fun fallbackTone(context: Context, kind: String) {
         try {
-            val generator = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+            val generator = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
             if (kind == "crit") {
                 generator.startTone(ToneGenerator.TONE_PROP_BEEP2, 160)
                 mainHandler.postDelayed(

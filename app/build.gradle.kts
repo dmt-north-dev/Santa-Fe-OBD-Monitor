@@ -1,3 +1,4 @@
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
 import java.util.Properties
 
 plugins {
@@ -16,12 +17,23 @@ android {
         }
     }
 
+    val localPropsFile = rootProject.file("local.properties")
+    val localProps = Properties().apply {
+        if (localPropsFile.isFile) localPropsFile.inputStream().use { load(it) }
+    }
+    val defaultCameraFeedUrl = localProps.getProperty("camera.feed.url", "")
+        .trim()
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+
     defaultConfig {
         applicationId = "com.northdevstudio.santafeobd"
         minSdk = 26
         targetSdk = 34
         versionCode = 2
         versionName = "1.0.1"
+
+        buildConfigField("String", "DEFAULT_CAMERA_FEED_URL", "\"$defaultCameraFeedUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +65,15 @@ android {
         }
     }
 
+    applicationVariants.all {
+        if (buildType.name == "release") {
+            val artifactName = "SantaFe-OBD-$versionName.apk"
+            outputs.all {
+                (this as BaseVariantOutputImpl).outputFileName = artifactName
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -64,6 +85,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -90,6 +112,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.github.mik3y:usb-serial-for-android:3.8.0")
+    implementation("com.google.code.gson:gson:2.11.0")
 
     testImplementation("junit:junit:4.13.2")
 

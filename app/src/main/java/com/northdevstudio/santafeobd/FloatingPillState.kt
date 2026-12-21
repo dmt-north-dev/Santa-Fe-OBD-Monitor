@@ -8,7 +8,9 @@ import org.json.JSONObject
 data class FloatingPillPayload(
     val enabled: Boolean = false,
     val visibility: String = "background",
+    val hazardsEnabled: Boolean = true,
     val contentMode: String = "hours",
+    val sizeMode: String = "compact",
     val theme: String = "auto",
     val resolvedAppTheme: String = "dark",
     val accentHex: Int = 0xFF38BDF8.toInt(),
@@ -35,6 +37,7 @@ data class FloatingPillPayload(
         private val THEMES = setOf("auto", "dark", "light", "glass", "accent")
         private val VISIBILITIES = setOf("background", "always")
         private val CONTENT_MODES = setOf("hours", "temps", "mix")
+        private val SIZE_MODES = setOf("compact", "enlarged")
         private val STATUSES = setOf("ok", "warn", "crit")
         private val ALERT_LEVELS = setOf("none", "warn", "crit")
         private const val MIN_VALID_TEMP_C = -90.0
@@ -47,6 +50,8 @@ data class FloatingPillPayload(
                     .takeIf { it in VISIBILITIES } ?: "background"
                 val contentMode = json.optString("contentMode", "hours")
                     .takeIf { it in CONTENT_MODES } ?: "hours"
+                val sizeMode = json.optString("sizeMode", "compact")
+                    .takeIf { it in SIZE_MODES } ?: "compact"
                 val theme = json.optString("theme", "auto")
                     .takeIf { it in THEMES } ?: "auto"
                 val resolvedTheme = if (json.optString("resolvedAppTheme", "dark") == "light") {
@@ -65,7 +70,9 @@ data class FloatingPillPayload(
                 FloatingPillPayload(
                     enabled = json.optBoolean("enabled", false),
                     visibility = visibility,
+                    hazardsEnabled = json.optBoolean("hazardsEnabled", true),
                     contentMode = contentMode,
+                    sizeMode = sizeMode,
                     theme = theme,
                     resolvedAppTheme = resolvedTheme,
                     accentHex = parseColor(json.optString("accentHex", ""), 0xFF38BDF8.toInt()),
@@ -123,7 +130,22 @@ object FloatingPillState {
     var isAppInForeground: Boolean = false
         private set
 
-    /** Invoked on the main thread whenever payload or foreground state changes. */
+    @Volatile
+    var cameraLocationActive: Boolean = false
+        private set
+
+    @Volatile
+    var cameraAlert: FloatingPillCameraAlert = FloatingPillCameraAlert.INACTIVE
+        private set
+
+    val effectiveCameraAlert: FloatingPillCameraAlert
+        get() = if (cameraAlert.isHazard && !payload.hazardsEnabled) {
+            FloatingPillCameraAlert.INACTIVE
+        } else {
+            cameraAlert
+        }
+
+    /** Invoked on the main thread whenever payload, foreground, or camera location state changes. */
     @Volatile
     var listener: (() -> Unit)? = null
 
@@ -138,6 +160,18 @@ object FloatingPillState {
     fun setAppInForeground(foreground: Boolean) {
         if (isAppInForeground == foreground) return
         isAppInForeground = foreground
+        notifyListener()
+    }
+
+    fun setCameraLocationActive(active: Boolean) {
+        if (cameraLocationActive == active) return
+        cameraLocationActive = active
+        notifyListener()
+    }
+
+    fun setCameraAlert(next: FloatingPillCameraAlert) {
+        if (cameraAlert == next) return
+        cameraAlert = next
         notifyListener()
     }
 

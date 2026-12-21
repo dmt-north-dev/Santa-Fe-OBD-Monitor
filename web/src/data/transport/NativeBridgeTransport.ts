@@ -18,6 +18,23 @@ export interface NativeObdBridgeApi {
   playAlertChime?: (severity: string) => void;
   shareTripFile?: (fileName: string, mimeType: string, base64: string) => boolean;
   saveTripFile?: (fileName: string, mimeType: string, base64: string) => boolean;
+  getGpsStatusJson?: () => string;
+  requestLocationPermission?: () => boolean;
+  openLocationSettings?: () => void;
+  refreshCameraDb?: () => boolean;
+  getCameraStateJson?: () => string;
+  setCameraEnabled?: (enabled: boolean) => boolean;
+  setCameraToleranceKmh?: (toleranceKmh: number) => boolean;
+  setCameraPillOverspeed?: (enabled: boolean) => boolean;
+  saveCameraFeedUrl?: (url: string) => boolean;
+  importCameraDb?: () => boolean;
+  setCameraSoundEnabled?: (enabled: boolean) => boolean;
+  setCameraHazardSoundEnabled?: (enabled: boolean) => boolean;
+  setCameraSoundVolume?: (volumePercent: number) => boolean;
+  setCameraSoundDuckMusic?: (enabled: boolean) => boolean;
+  setCameraSoundChannel?: (channel: string) => boolean;
+  setCameraWarnWithoutOverspeed?: (enabled: boolean) => boolean;
+  playCameraSoundTest?: (scenario: string) => boolean;
 }
 
 type NativeCallback = (id: string, ok: boolean, payload: string) => void;

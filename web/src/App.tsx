@@ -15,6 +15,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react';
 import { EcuConnectionPopover } from './components/EcuConnectionPopover';
+import { GpsStatusPopover } from './components/GpsStatusPopover';
 import { FullscreenDashboardHost } from './components/fullscreen/FullscreenDashboardHost';
 import { ImmersiveHudOverlay } from './components/ImmersiveHudOverlay';
 import { Sidebar } from './components/Sidebar';
@@ -49,6 +50,33 @@ import {
   syncFloatingPill,
   type FloatingPillResourceStatus,
 } from './utils/floatingPillBridge';
+import {
+  openNativeLocationSettings,
+  parseGpsStatusJson,
+  readInitialGpsStatus,
+  refreshNativeCameraDb,
+  requestNativeLocationPermission,
+  type GpsUiState,
+} from './utils/gpsBridge';
+import {
+  isNativeCameraBridgeAvailable,
+  parseCameraStateJson,
+  readInitialCameraState,
+  requestNativeCameraEnabled,
+  requestNativeCameraHazardSoundEnabled,
+  requestNativeCameraPillOverspeed,
+  requestNativeCameraSoundChannel,
+  requestNativeCameraSoundDuckMusic,
+  requestNativeCameraSoundEnabled,
+  requestNativeCameraSoundVolume,
+  requestNativeCameraTolerance,
+  requestNativeCameraWarnWithoutOverspeed,
+  requestNativePlayCameraSoundTest,
+  type CameraSoundChannel,
+  type CameraSoundTestScenario,
+  type CameraUiState,
+} from './utils/cameraBridge';
+import { playCameraSoundPreview } from './utils/cameraSoundPreview';
 import { createFuelAlertTracker, type FuelAlertLevel } from './utils/fuelDiagnostics';
 import {
   createPillAlertSoundController,
@@ -150,6 +178,10 @@ declare global {
     __SANTA_FE_PENDING_TAB__?: string;
     __SANTA_FE_PILL_MODE_CHANGED__?: (mode: string) => void;
     __SANTA_FE_PENDING_PILL_MODE__?: string;
+    __SANTA_FE_GPS_STATE__?: (json: string) => void;
+    __SANTA_FE_PENDING_GPS_STATE__?: string;
+    __SANTA_FE_CAMERA_STATE__?: (json: string) => void;
+    __SANTA_FE_PENDING_CAMERA_STATE__?: string;
   }
 }
 
@@ -301,10 +333,15 @@ export default function App() {
   const [appReady, setAppReady] = useState(false);
   const [ceremonyReady, setCeremonyReady] = useState(false);
   const [ecuMenuOpen, setEcuMenuOpen] = useState(false);
+  const [gpsMenuOpen, setGpsMenuOpen] = useState(false);
+  const [gpsState, setGpsState] = useState<GpsUiState>(readInitialGpsStatus);
+  const [cameraState, setCameraState] = useState<CameraUiState>(readInitialCameraState);
   const activeTabRef = useRef<NavTabId>(activeTab);
   activeTabRef.current = activeTab;
   const ecuMenuOpenRef = useRef<boolean>(ecuMenuOpen);
   ecuMenuOpenRef.current = ecuMenuOpen;
+  const gpsMenuOpenRef = useRef<boolean>(gpsMenuOpen);
+  gpsMenuOpenRef.current = gpsMenuOpen;
   const swipeHudTimerRef = useRef<number | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
   const pointerGestureRef = useRef<{
@@ -584,6 +621,7 @@ export default function App() {
         setActiveTab(tabId);
       });
       setEcuMenuOpen(false);
+      setGpsMenuOpen(false);
     };
     window.__SANTA_FE_OPEN_TAB__ = openTab;
     if (typeof window.__SANTA_FE_PENDING_TAB__ === 'string') {
@@ -618,6 +656,56 @@ export default function App() {
     return () => {
       if (window.__SANTA_FE_PILL_MODE_CHANGED__ === applyPillMode) {
         delete window.__SANTA_FE_PILL_MODE_CHANGED__;
+      }
+    };
+  }, []);
+
+  // Native GPS + camera DB status pushes from CameraRuntime
+  useEffect(() => {
+    const applyGpsState = (rawJson: string) => {
+      const parsed = parseGpsStatusJson(rawJson);
+      if (parsed) {
+        setGpsState(parsed);
+      }
+    };
+    window.__SANTA_FE_GPS_STATE__ = applyGpsState;
+    if (typeof window.__SANTA_FE_PENDING_GPS_STATE__ === 'string') {
+      const pending = window.__SANTA_FE_PENDING_GPS_STATE__;
+      delete window.__SANTA_FE_PENDING_GPS_STATE__;
+      applyGpsState(pending);
+    } else {
+      const initial = readInitialGpsStatus();
+      if (initial.status !== 'unavailable') {
+        setGpsState(initial);
+      }
+    }
+    return () => {
+      if (window.__SANTA_FE_GPS_STATE__ === applyGpsState) {
+        delete window.__SANTA_FE_GPS_STATE__;
+      }
+    };
+  }, []);
+
+  // Native camera zone state + settings pushes from CameraRuntime
+  useEffect(() => {
+    const applyCameraState = (rawJson: string) => {
+      const parsed = parseCameraStateJson(rawJson);
+      if (parsed) {
+        setCameraState(parsed);
+      }
+    };
+    window.__SANTA_FE_CAMERA_STATE__ = applyCameraState;
+    if (typeof window.__SANTA_FE_PENDING_CAMERA_STATE__ === 'string') {
+      const pending = window.__SANTA_FE_PENDING_CAMERA_STATE__;
+      delete window.__SANTA_FE_PENDING_CAMERA_STATE__;
+      applyCameraState(pending);
+    } else {
+      const initial = readInitialCameraState();
+      setCameraState(initial);
+    }
+    return () => {
+      if (window.__SANTA_FE_CAMERA_STATE__ === applyCameraState) {
+        delete window.__SANTA_FE_CAMERA_STATE__;
       }
     };
   }, []);
@@ -845,6 +933,8 @@ export default function App() {
       }
       const status = activeClient.getConnectionState().status;
       if (status === 'connecting' || status === 'connected') {
+        // Native background speed polling changes the ELM327 header behind our back.
+        activeClient.resetHeaderCache();
         return;
       }
       const hasAdapter = typeof nativeApi.hasAdapter === 'function' && nativeApi.hasAdapter();
@@ -1043,7 +1133,9 @@ export default function App() {
     syncFloatingPill({
       enabled: settings.floatingPillEnabled,
       visibility: settings.floatingPillVisibility,
+      hazardsEnabled: settings.floatingPillHazards,
       contentMode: settings.floatingPillContentMode,
+      sizeMode: settings.floatingPillSizeMode,
       theme: settings.floatingPillTheme,
       resolvedAppTheme: resolvedTheme,
       accentHex: cssColorToHex(styles.getPropertyValue('--accent'), fallbackAccent),
@@ -1069,7 +1161,9 @@ export default function App() {
   }, [
     settings.floatingPillEnabled,
     settings.floatingPillVisibility,
+    settings.floatingPillHazards,
     settings.floatingPillContentMode,
+    settings.floatingPillSizeMode,
     settings.floatingPillLongPressCycle,
     settings.floatingPillTheme,
     settings.floatingPillAlertEscalation,
@@ -1157,6 +1251,7 @@ export default function App() {
     saveChromeHidden(chromeHidden);
     if (chromeHidden) {
       setEcuMenuOpen(false);
+      setGpsMenuOpen(false);
     }
   }, [chromeHidden]);
 
@@ -1189,15 +1284,18 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, []);
 
-  // Close ECU connection popover on Escape
+  // Close TopBar popovers on Escape
   useEffect(() => {
-    if (!ecuMenuOpen) return;
+    if (!ecuMenuOpen && !gpsMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setEcuMenuOpen(false);
+      if (e.key === 'Escape') {
+        setEcuMenuOpen(false);
+        setGpsMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ecuMenuOpen]);
+  }, [ecuMenuOpen, gpsMenuOpen]);
 
   const handleConnectSerial = useCallback(async (baudRate: number) => {
     await ecuClientRef.current?.connectSerial(baudRate);
@@ -1212,6 +1310,7 @@ export default function App() {
         setActiveTab(tab);
       });
       setEcuMenuOpen(false);
+      setGpsMenuOpen(false);
     },
     [commitTelemetryToRoot],
   );
@@ -1283,8 +1382,9 @@ export default function App() {
         handleSelectTab(nextTab);
         showSwipeHud();
       } else if (outcome === 'toggle-chrome') {
-        if (ecuMenuOpenRef.current) {
+        if (ecuMenuOpenRef.current || gpsMenuOpenRef.current) {
           setEcuMenuOpen(false);
+          setGpsMenuOpen(false);
         } else {
           setChromeHidden((prev) => !prev);
         }
@@ -1307,12 +1407,137 @@ export default function App() {
   }, []);
 
   const handleToggleEcuMenu = useCallback(() => {
+    setGpsMenuOpen(false);
     setEcuMenuOpen((prev) => !prev);
   }, []);
 
   const handleCloseEcuMenu = useCallback(() => {
     setEcuMenuOpen(false);
   }, []);
+
+  const handleToggleGpsMenu = useCallback(() => {
+    setEcuMenuOpen(false);
+    setGpsMenuOpen((prev) => !prev);
+  }, []);
+
+  const handleCloseGpsMenu = useCallback(() => {
+    setGpsMenuOpen(false);
+  }, []);
+
+  const handleRequestLocationPermission = useCallback(() => {
+    requestNativeLocationPermission();
+  }, []);
+
+  const handleOpenLocationSettings = useCallback(() => {
+    openNativeLocationSettings();
+  }, []);
+
+  const handleRefreshCameraDb = useCallback(() => {
+    refreshNativeCameraDb();
+  }, []);
+
+  const handleCameraEnabledChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraEnabled(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.enabled === enabled ? prev : { ...prev, enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraToleranceChange = useCallback((toleranceKmh: number) => {
+    const applied = requestNativeCameraTolerance(toleranceKmh);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.toleranceKmh === toleranceKmh ? prev : { ...prev, toleranceKmh },
+      );
+    }
+  }, []);
+
+  const handleCameraPillOverspeedChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraPillOverspeed(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.floatingPillOverspeed === enabled
+          ? prev
+          : { ...prev, floatingPillOverspeed: enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraSoundEnabledChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraSoundEnabled(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.cameraSoundEnabled === enabled
+          ? prev
+          : { ...prev, cameraSoundEnabled: enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraHazardSoundEnabledChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraHazardSoundEnabled(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.hazardSoundEnabled === enabled
+          ? prev
+          : { ...prev, hazardSoundEnabled: enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraSoundVolumeChange = useCallback((volumePercent: number) => {
+    const applied = requestNativeCameraSoundVolume(volumePercent);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.soundVolumePercent === volumePercent
+          ? prev
+          : { ...prev, soundVolumePercent: volumePercent },
+      );
+    }
+  }, []);
+
+  const handleCameraSoundDuckMusicChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraSoundDuckMusic(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.soundDuckMusic === enabled
+          ? prev
+          : { ...prev, soundDuckMusic: enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraSoundChannelChange = useCallback((channel: CameraSoundChannel) => {
+    const applied = requestNativeCameraSoundChannel(channel);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.soundChannel === channel
+          ? prev
+          : { ...prev, soundChannel: channel },
+      );
+    }
+  }, []);
+
+  const handleCameraWarnWithoutOverspeedChange = useCallback((enabled: boolean) => {
+    const applied = requestNativeCameraWarnWithoutOverspeed(enabled);
+    if (applied || !isNativeCameraBridgeAvailable()) {
+      setCameraState((prev) =>
+        prev.warnWithoutOverspeed === enabled
+          ? prev
+          : { ...prev, warnWithoutOverspeed: enabled },
+      );
+    }
+  }, []);
+
+  const handleCameraSoundTest = useCallback(
+    (scenario: CameraSoundTestScenario) => {
+      if (requestNativePlayCameraSoundTest(scenario)) return;
+      playCameraSoundPreview(scenario, cameraState.soundVolumePercent);
+    },
+    [cameraState.soundVolumePercent],
+  );
 
   const handleDisconnectEcu = useCallback(async () => {
     resetBridgeLive();
@@ -1518,9 +1743,23 @@ export default function App() {
                 ecuStatus={ecuConnection.status}
                 ecuMenuOpen={ecuMenuOpen}
                 onToggleEcuMenu={handleToggleEcuMenu}
+                gpsState={gpsState}
+                gpsMenuOpen={gpsMenuOpen}
+                onToggleGpsMenu={handleToggleGpsMenu}
                 alerts={activeAlerts}
                 onSelectAlertTab={handleSelectTab}
                 warmupBannerText={warmupBannerText}
+              />
+            )}
+
+            {!chromeHidden && (
+              <GpsStatusPopover
+                open={gpsMenuOpen}
+                onClose={handleCloseGpsMenu}
+                gpsState={gpsState}
+                onRequestPermission={handleRequestLocationPermission}
+                onOpenLocationSettings={handleOpenLocationSettings}
+                onRefreshCameraDb={handleRefreshCameraDb}
               />
             )}
 
@@ -1567,7 +1806,12 @@ export default function App() {
               >
                 <Suspense fallback={null}>
                   {activeTab === 'home' && (
-                    <LazyHomeScreen telemetry={telemetry} settings={settings} />
+                    <LazyHomeScreen
+                      telemetry={telemetry}
+                      settings={settings}
+                      cameraLevel={cameraState.level}
+                      cameraExcessKmh={cameraState.excessKmh}
+                    />
                   )}
 
                   {activeTab === 'custom' && (
@@ -1578,6 +1822,8 @@ export default function App() {
                       settings={settings}
                       resolvedTheme={resolvedTheme}
                       ceremonyReady={ceremonyReady}
+                      cameraLevel={cameraState.level}
+                      cameraExcessKmh={cameraState.excessKmh}
                     />
                   )}
 
@@ -1641,6 +1887,23 @@ export default function App() {
                       atfTempC={pillAtfC}
                       onSaveOilLimit={handleChangeLimit}
                       onTestWarmup={handleTestWarmup}
+                      cameraState={cameraState}
+                      cameraDb={gpsState.cameraDb}
+                      onCameraEnabledChange={handleCameraEnabledChange}
+                      onCameraToleranceChange={handleCameraToleranceChange}
+                      onCameraPillOverspeedChange={handleCameraPillOverspeedChange}
+                      onCameraSoundEnabledChange={handleCameraSoundEnabledChange}
+                      onCameraHazardSoundEnabledChange={
+                        handleCameraHazardSoundEnabledChange
+                      }
+                      onCameraSoundVolumeChange={handleCameraSoundVolumeChange}
+                      onCameraSoundDuckMusicChange={handleCameraSoundDuckMusicChange}
+                      onCameraSoundChannelChange={handleCameraSoundChannelChange}
+                      onCameraWarnWithoutOverspeedChange={
+                        handleCameraWarnWithoutOverspeedChange
+                      }
+                      onCameraSoundTest={handleCameraSoundTest}
+                      onCameraRefreshDb={handleRefreshCameraDb}
                     />
                   )}
                 </Suspense>

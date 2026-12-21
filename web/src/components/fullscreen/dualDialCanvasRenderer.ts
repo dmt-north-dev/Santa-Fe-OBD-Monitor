@@ -6,11 +6,16 @@ import {
   computeScaleProximity,
 } from '../../utils/dualDialsPhysics';
 import { FULLSCREEN_MAX_SPEED, polarToCartesian } from '../../utils/fullscreenDash';
+import { OVERSPEED_R_CENTER_WELL } from '../../utils/overspeedMotion';
 
 export const DIAL_VIEWBOX_WIDTH = 454;
 export const DIAL_VIEWBOX_HEIGHT = 480;
 export const DIAL_CENTER_X = 240;
 export const DIAL_CENTER_Y = 240;
+
+const CRIT_NIGHT = '#F43F5E';
+const CRIT_DAY = '#DC2626';
+const CRIT_INNER = '#FFE4E6';
 
 const DEG_TO_RAD = Math.PI / 180;
 const MICRO_GROOVE_RADII = [118, 125, 132, 139, 146, 153, 160, 167, 174, 181] as const;
@@ -1370,6 +1375,121 @@ function renderLiveScaleLabels(
   ctx.globalAlpha = 1;
 }
 
+export interface OverspeedGradientCache {
+  key: string;
+  pourPocket: CanvasGradient;
+  pourRim: CanvasGradient;
+}
+
+export interface OverspeedRenderOptions {
+  m: number;
+  waveIntensity: number;
+  rRipple: number;
+  coreRimAlpha: number;
+  coreDeepAlpha: number;
+  coreRingAlpha: number;
+  needleRedMix: number;
+  blueDim: number;
+  tachoBlueDim: number;
+  pourPocketGrad: CanvasGradient | null;
+  pourRimGrad: CanvasGradient | null;
+}
+
+function parseCssColor(input: string): [number, number, number] | null {
+  const value = input.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
+  if (hex) {
+    const raw = hex[1];
+    if (raw.length === 3) {
+      return [
+        parseInt(raw[0] + raw[0], 16),
+        parseInt(raw[1] + raw[1], 16),
+        parseInt(raw[2] + raw[2], 16),
+      ];
+    }
+    return [
+      parseInt(raw.slice(0, 2), 16),
+      parseInt(raw.slice(2, 4), 16),
+      parseInt(raw.slice(4, 6), 16),
+    ];
+  }
+  const rgb = /^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)/i.exec(value);
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  }
+  return null;
+}
+
+export function mixCssColors(from: string, to: string, t: number): string {
+  const amount = clamp01(t);
+  if (amount <= 0.001) return from;
+  if (amount >= 0.999) return to;
+  const a = parseCssColor(from);
+  const b = parseCssColor(to);
+  if (!a || !b) return amount >= 0.5 ? to : from;
+  const r = Math.round(a[0] + (b[0] - a[0]) * amount);
+  const g = Math.round(a[1] + (b[1] - a[1]) * amount);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * amount);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+export function createOverspeedGradients(
+  ctx: CanvasRenderingContext2D,
+  isDark: boolean,
+  renderScale: number,
+): OverspeedGradientCache {
+  const scale = renderScale > 0 ? renderScale : 1;
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+  const pourPocket = ctx.createRadialGradient(
+    DIAL_CENTER_X,
+    DIAL_CENTER_Y,
+    0,
+    DIAL_CENTER_X,
+    DIAL_CENTER_Y,
+    OVERSPEED_R_CENTER_WELL,
+  );
+  if (isDark) {
+    pourPocket.addColorStop(0, 'rgba(76, 5, 25, 0.68)');
+    pourPocket.addColorStop(0.36, 'rgba(116, 12, 42, 0.74)');
+    pourPocket.addColorStop(0.74, 'rgba(190, 18, 60, 0.92)');
+    pourPocket.addColorStop(1, 'rgba(244, 63, 94, 0.98)');
+  } else {
+    pourPocket.addColorStop(0, 'rgba(153, 27, 27, 0.72)');
+    pourPocket.addColorStop(0.38, 'rgba(185, 28, 28, 0.78)');
+    pourPocket.addColorStop(0.75, 'rgba(220, 38, 38, 0.92)');
+    pourPocket.addColorStop(1, 'rgba(239, 68, 68, 0.98)');
+  }
+
+  const pourRim = ctx.createRadialGradient(
+    DIAL_CENTER_X,
+    DIAL_CENTER_Y,
+    0,
+    DIAL_CENTER_X,
+    DIAL_CENTER_Y,
+    OVERSPEED_R_CENTER_WELL,
+  );
+  if (isDark) {
+    pourRim.addColorStop(0, 'rgba(244, 63, 94, 0)');
+    pourRim.addColorStop(0.46, 'rgba(244, 63, 94, 0.10)');
+    pourRim.addColorStop(0.80, 'rgba(244, 63, 94, 0.70)');
+    pourRim.addColorStop(1, 'rgba(244, 63, 94, 0.98)');
+  } else {
+    pourRim.addColorStop(0, 'rgba(220, 38, 38, 0)');
+    pourRim.addColorStop(0.46, 'rgba(220, 38, 38, 0.10)');
+    pourRim.addColorStop(0.80, 'rgba(220, 38, 38, 0.70)');
+    pourRim.addColorStop(1, 'rgba(239, 68, 68, 0.98)');
+  }
+
+  ctx.restore();
+  return {
+    key: `${isDark ? 'd' : 'l'}|${scale.toFixed(4)}`,
+    pourPocket,
+    pourRim,
+  };
+}
+
 export interface DynamicDialFrameOptions {
   kind: DialKind;
   isDark: boolean;
@@ -1392,6 +1512,7 @@ export interface DynamicDialFrameOptions {
   lighting: LiveScaleLighting;
   atlas: DialLabelAtlas | null;
   glare: SharedGlareSprite | null;
+  overspeed?: OverspeedRenderOptions | null;
 }
 
 /**
@@ -1409,11 +1530,52 @@ export function renderDynamicDialCanvas(
   const wake = clamp01(opt.wake);
   const startRad = degToRad(DUAL_DIAL_START_DEG);
   const angleRad = degToRad(opt.angleDeg);
+  const isSpeed = opt.kind === 'speed';
+  const isLight = !opt.isDark;
+  const os = opt.overspeed ?? null;
+  const critCss = opt.isDark ? CRIT_NIGHT : CRIT_DAY;
+  const speedBlueDim = isSpeed && os ? clamp01(os.blueDim) : 1;
+  const tachoBlueDim = !isSpeed && os ? clamp01(os.tachoBlueDim) : 1;
+  const pointerDim = isSpeed ? speedBlueDim : opt.rpmPointerIsRuby ? 1 : tachoBlueDim;
+  const coronaDim = isSpeed ? speedBlueDim : opt.isShiftPulseActive ? 1 : tachoBlueDim;
 
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(opt.renderScale, 0, 0, opt.renderScale, -viewBoxX * opt.renderScale, 0);
+
+  // 0. Speed-only overspeed pour into central well + rim halo (cached radial gradients)
+  if (isSpeed && os) {
+    if (os.coreDeepAlpha > 0.002 && os.pourPocketGrad) {
+      ctx.globalAlpha = clamp01(os.coreDeepAlpha);
+      ctx.fillStyle = os.pourPocketGrad;
+      ctx.beginPath();
+      ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, OVERSPEED_R_CENTER_WELL, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (os.coreRimAlpha > 0.002 && os.pourRimGrad) {
+      ctx.globalAlpha = clamp01(os.coreRimAlpha);
+      ctx.fillStyle = os.pourRimGrad;
+      ctx.beginPath();
+      ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, OVERSPEED_R_CENTER_WELL, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (os.coreRingAlpha > 0.002) {
+      const ringAlpha = clamp01(os.coreRingAlpha);
+      ctx.strokeStyle = critCss;
+      ctx.beginPath();
+      ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, OVERSPEED_R_CENTER_WELL, 0, Math.PI * 2);
+      ctx.lineWidth = 10;
+      ctx.globalAlpha = ringAlpha * 0.28;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, OVERSPEED_R_CENTER_WELL, 0, Math.PI * 2);
+      ctx.lineWidth = 2.6;
+      ctx.globalAlpha = ringAlpha;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
 
   // 1. Outer ambient ring corona
   if (opt.glowEnabled) {
@@ -1431,7 +1593,7 @@ export function renderDynamicDialCanvas(
       ctx.strokeStyle =
         opt.kind === 'rpm' && opt.isShiftPulseActive ? opt.rubyCss : opt.ambientCss;
       ctx.lineWidth = opt.kind === 'rpm' && opt.isShiftPulseActive ? 8 : 6;
-      ctx.globalAlpha = coronaOpacity;
+      ctx.globalAlpha = coronaOpacity * coronaDim;
       ctx.stroke();
     }
   }
@@ -1499,7 +1661,7 @@ export function renderDynamicDialCanvas(
       const segEnd = Math.min(opt.angleDeg, outerStartDeg + outerSpan * t1 + 0.2);
       ctx.beginPath();
       ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, 152, degToRad(segStart), degToRad(segEnd));
-      ctx.globalAlpha = baseTrailAlpha * (0.34 + 0.66 * t1);
+      ctx.globalAlpha = baseTrailAlpha * (0.34 + 0.66 * t1) * pointerDim;
       ctx.stroke();
     }
 
@@ -1510,7 +1672,13 @@ export function renderDynamicDialCanvas(
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.globalAlpha =
-      (opt.kind === 'speed' ? (opt.isDark ? 0.52 : 0.32) : opt.isDark ? 0.54 : 0.32) * wake;
+      (opt.kind === 'speed'
+        ? (opt.isDark ? 0.52 : 0.32)
+        : opt.isDark
+          ? 0.54
+          : 0.32) *
+      wake *
+      pointerDim;
     ctx.stroke();
   }
 
@@ -1532,6 +1700,28 @@ export function renderDynamicDialCanvas(
     ctx.stroke();
   }
 
+  // 3a. Speed-only converging overspeed wave (under ticks/labels/needle)
+  if (isSpeed && os && os.waveIntensity > 0.002) {
+    const wi = clamp01(os.waveIntensity);
+    const waveRadius = os.rRipple;
+    const passes: ReadonlyArray<readonly [number, string, number]> = [
+      [24, critCss, wi * (isLight ? 0.14 : 0.16)],
+      [11, critCss, wi * (isLight ? 0.26 : 0.32)],
+      [2.8, critCss, clamp01(wi * 0.92)],
+      [1.1, CRIT_INNER, wi * (isLight ? 0.35 : 0.62)],
+    ];
+    ctx.lineCap = 'butt';
+    for (const [lineWidth, strokeStyle, alpha] of passes) {
+      ctx.beginPath();
+      ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, waveRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      ctx.globalAlpha = clamp01(alpha);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // 3b. Live scale ticks (batched vector strokes + near-needle illumination)
   renderLiveScaleTicks(ctx, opt, wake);
 
@@ -1544,7 +1734,7 @@ export function renderDynamicDialCanvas(
       ctx.strokeStyle = opt.pointerCss;
       ctx.lineWidth = 18;
       ctx.globalAlpha =
-        opt.kind === 'rpm' ? (opt.isShiftPulseActive ? 0.32 : 0.2) : 0.18;
+        (opt.kind === 'rpm' ? (opt.isShiftPulseActive ? 0.32 : 0.2) : 0.18) * pointerDim;
       ctx.stroke();
     }
 
@@ -1552,7 +1742,7 @@ export function renderDynamicDialCanvas(
     ctx.arc(DIAL_CENTER_X, DIAL_CENTER_Y, 102, startRad, angleRad);
     ctx.strokeStyle = opt.pointerCss;
     ctx.lineWidth = 8;
-    ctx.globalAlpha = opt.kind === 'rpm' ? 0.9 : 0.86;
+    ctx.globalAlpha = (opt.kind === 'rpm' ? 0.9 : 0.86) * pointerDim;
     ctx.stroke();
 
     const cometSpan = Math.min(30, sweepAvailable);
@@ -1572,12 +1762,15 @@ export function renderDynamicDialCanvas(
 
   // 5. Physically tangible rotated optical needle assembly
   if (wake > 0.005) {
+    const needleMix = isSpeed && os ? clamp01(os.needleRedMix) : 0;
+    const needlePointerCss =
+      needleMix > 0.001 ? mixCssColors(opt.pointerCss, critCss, needleMix) : opt.pointerCss;
     ctx.save();
     ctx.translate(DIAL_CENTER_X, DIAL_CENTER_Y);
     ctx.rotate(angleRad);
 
     if (opt.glowEnabled) {
-      ctx.fillStyle = opt.pointerCss;
+      ctx.fillStyle = needlePointerCss;
       const glowLayers: ReadonlyArray<
         readonly [number, number, number, number, number]
       > =
@@ -1605,7 +1798,7 @@ export function renderDynamicDialCanvas(
     }
 
     const needleGrad = ctx.createLinearGradient(93, 0, 186.5, 0);
-    needleGrad.addColorStop(0, opt.pointerCss);
+    needleGrad.addColorStop(0, needlePointerCss);
     needleGrad.addColorStop(0.68, opt.coreCss);
     needleGrad.addColorStop(1, '#ffffff');
     ctx.beginPath();
@@ -1630,7 +1823,7 @@ export function renderDynamicDialCanvas(
     // Pivot jewel highlights
     ctx.beginPath();
     ctx.arc(102, 0, 6.5, 0, Math.PI * 2);
-    ctx.fillStyle = opt.pointerCss;
+    ctx.fillStyle = needlePointerCss;
     ctx.globalAlpha = (opt.isDark ? (opt.kind === 'rpm' ? 0.36 : 0.35) : 0.2) * wake;
     ctx.fill();
 

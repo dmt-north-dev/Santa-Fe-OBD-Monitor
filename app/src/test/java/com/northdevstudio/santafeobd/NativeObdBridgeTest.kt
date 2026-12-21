@@ -1,10 +1,12 @@
 package com.northdevstudio.santafeobd
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -65,6 +67,15 @@ class NativeObdBridgeTest {
         @Volatile
         var nextReadResponse = ""
 
+        /** Optional FIFO of read responses consumed before falling back to [nextReadResponse]. */
+        val responseQueue = ArrayDeque<String>()
+
+        @Volatile
+        var readCallCount = 0
+
+        @Volatile
+        var throwOnReadCall = -1
+
         val readStarted = CountDownLatch(1)
         val readCancelled = CountDownLatch(1)
 
@@ -82,7 +93,16 @@ class NativeObdBridgeTest {
         }
 
         override suspend fun readUntilPrompt(prompt: Char, timeoutMs: Long): String {
-            if (!blockRead) return nextReadResponse
+            val callIndex = ++readCallCount
+            if (callIndex == throwOnReadCall) {
+                throw java.io.IOException("ELM327 timeout")
+            }
+            if (!blockRead) {
+                synchronized(responseQueue) {
+                    responseQueue.removeFirstOrNull()?.let { return it }
+                }
+                return nextReadResponse
+            }
             readStarted.countDown()
             return suspendCancellableCoroutine<String> { continuation ->
                 continuation.invokeOnCancellation {
@@ -304,5 +324,355 @@ class NativeObdBridgeTest {
         } finally {
             bridge.dispose()
         }
+    }
+
+    @Test
+    fun `transact invokes onSpeedSample for 010D responses and ignores other PIDs`() {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        val captured = CopyOnWriteArrayList<Triple<String, Int?, String>>()
+        bridge.onSpeedSample = { cmd, speed, raw -> captured.add(Triple(cmd, speed, raw)) }
+        try {
+            transport.nextReadResponse = "7E8 04 41 0C 0B B8\r>"
+            bridge.transact("rpm-1", "010C\r", ">", 1000)
+            assertTrue(callbacks.await("rpm-1").ok)
+            assertTrue(captured.isEmpty())
+
+            transport.nextReadResponse = "7E8 03 41 0D 48 00 00 00 00\r>"
+            bridge.transact("spd-1", "010D\r", ">", 1000)
+            assertTrue(callbacks.await("spd-1").ok)
+
+            transport.nextReadResponse = "7E803410D55000000>"
+            bridge.transact("spd-2", "01 0d 1\r", ">", 1000)
+            assertTrue(callbacks.await("spd-2").ok)
+
+            transport.nextReadResponse = "NO DATA\r>"
+            bridge.transact("spd-3", "010D\r", ">", 1000)
+            assertTrue(callbacks.await("spd-3").ok)
+
+            assertEquals(3, captured.size)
+            assertEquals("010D", captured[0].first)
+            assertEquals(72, captured[0].second)
+            assertEquals("010D1", captured[1].first)
+            assertEquals(85, captured[1].second)
+            assertEquals("010D", captured[2].first)
+            assertEquals(null, captured[2].second)
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `background speed poll sends engine header then 010D and reports parsed speed`() = runBlocking {
+        val transport = FakeTransport()
+        val bridge = NativeObdBridge(transport) { _, _, _ -> }
+        val captured = CopyOnWriteArrayList<Triple<String, Int?, String>>()
+        bridge.onSpeedSample = { cmd, speed, raw -> captured.add(Triple(cmd, speed, raw)) }
+        try {
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.pollSpeedWhileHidden()
+
+            assertEquals(listOf("ATSH 7E0\r", "010D\r"), transport.written.toList())
+            assertEquals(1, captured.size)
+            assertEquals("010D", captured[0].first)
+            assertEquals(72, captured[0].second)
+            assertEquals("7E8 03 41 0D 48\r>", captured[0].third)
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `background speed poll restores the JS header after reading speed`() = runBlocking {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            transport.nextReadResponse = "OK\r>"
+            bridge.transact("hdr-js", "ATSH 7E1\r", ">", 1000)
+            assertTrue(callbacks.await("hdr-js").ok)
+            transport.written.clear()
+
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+                transport.responseQueue.add("OK\r>")
+            }
+            bridge.pollSpeedWhileHidden()
+
+            assertEquals(
+                listOf("ATSH 7E0\r", "010D\r", "ATSH 7E1\r"),
+                transport.written.toList(),
+            )
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `background speed poll restores the JS header even when speed read times out`() = runBlocking {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            transport.nextReadResponse = "OK\r>"
+            bridge.transact("hdr-js", "ATSH 7E1\r", ">", 1000)
+            assertTrue(callbacks.await("hdr-js").ok)
+            transport.written.clear()
+
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("OK\r>")
+            }
+            transport.readCallCount = 0
+            transport.throwOnReadCall = 2
+            val failed = runCatching { bridge.pollSpeedWhileHidden() }.isFailure
+            transport.throwOnReadCall = -1
+
+            assertTrue("Expected timeout failure", failed)
+            assertEquals(
+                listOf("ATSH 7E0\r", "010D\r", "ATSH 7E1\r"),
+                transport.written.toList(),
+            )
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `ATZ clears remembered JS header so hidden poll does not restore it`() = runBlocking {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            transport.nextReadResponse = "OK\r>"
+            bridge.transact("hdr-js", "ATSH 7E1\r", ">", 1000)
+            assertTrue(callbacks.await("hdr-js").ok)
+            transport.nextReadResponse = "ELM327 v1.5\r>"
+            bridge.transact("atz-js", "ATZ\r", ">", 1000)
+            assertTrue(callbacks.await("atz-js").ok)
+            transport.written.clear()
+
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.pollSpeedWhileHidden()
+
+            assertEquals(listOf("ATSH 7E0\r", "010D\r"), transport.written.toList())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `disconnect clears remembered JS header so hidden poll does not restore it`() = runBlocking {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            transport.nextReadResponse = "OK\r>"
+            bridge.transact("hdr-js", "ATSH 7E1\r", ">", 1000)
+            assertTrue(callbacks.await("hdr-js").ok)
+            bridge.disconnect("disc-js")
+            assertTrue(callbacks.await("disc-js").ok)
+            transport.written.clear()
+
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.pollSpeedWhileHidden()
+
+            assertEquals(listOf("ATSH 7E0\r", "010D\r"), transport.written.toList())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `only JS speed transactions mark fresh JS speed sample`() = runBlocking {
+        val transport = FakeTransport()
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        val captured = CopyOnWriteArrayList<Triple<String, Int?, String>>()
+        bridge.onSpeedSample = { cmd, speed, raw -> captured.add(Triple(cmd, speed, raw)) }
+        bridge.elapsedClockMs = { 7_654L }
+        try {
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("OK\r>")
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.pollSpeedWhileHidden()
+            assertEquals(0L, bridge.lastJsSpeedSampleElapsedMs())
+
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.transact("spd-js", "010D\r", ">", 1000)
+            assertTrue(callbacks.await("spd-js").ok)
+            assertEquals(7_654L, bridge.lastJsSpeedSampleElapsedMs())
+
+            bridge.elapsedClockMs = { 8_000L }
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("7E8 03 41 0D 48\r>")
+            }
+            bridge.transact("rpm-js", "010C\r", ">", 1000)
+            assertTrue(callbacks.await("rpm-js").ok)
+            assertEquals(7_654L, bridge.lastJsSpeedSampleElapsedMs())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `background speed poll aborts when adapter rejects engine header`() = runBlocking {
+        val transport = FakeTransport()
+        val bridge = NativeObdBridge(transport) { _, _, _ -> }
+        val captured = CopyOnWriteArrayList<Triple<String, Int?, String>>()
+        bridge.onSpeedSample = { cmd, speed, raw -> captured.add(Triple(cmd, speed, raw)) }
+        try {
+            synchronized(transport.responseQueue) {
+                transport.responseQueue.add("?\r>")
+            }
+            try {
+                bridge.pollSpeedWhileHidden()
+                fail("Ожидалась ошибка смены заголовка")
+            } catch (expected: IllegalStateException) {
+                assertTrue(expected.message.orEmpty().contains("заголовка"))
+            }
+            assertEquals(listOf("ATSH 7E0\r"), transport.written.toList())
+            assertTrue(captured.isEmpty())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `camera bridge methods delegate to hooks and reject missing importer`() {
+        val bridge = NativeObdBridge(FakeTransport()) { _, _, _ -> }
+        try {
+            assertEquals("", bridge.getCameraStateJson())
+            assertFalse(bridge.importCameraDb())
+
+            var enabled = false
+            var tolerance = -1
+            var pillOverspeed = false
+            var savedUrl = ""
+            var importCalls = 0
+            var cameraSoundEnabled = false
+            var hazardSoundEnabled = false
+            var soundVolume = -1
+            var soundDuckMusic = false
+            var soundChannel = ""
+            var warnWithoutOverspeed = false
+            var soundTestScenario = ""
+            bridge.onGetCameraState = { """{"level":"none"}""" }
+            bridge.onSetCameraEnabled = { value -> enabled = value; true }
+            bridge.onSetCameraToleranceKmh = { value ->
+                if (value !in listOf(0, 10, 15, 20)) {
+                    false
+                } else {
+                    tolerance = value
+                    true
+                }
+            }
+            bridge.onSetCameraPillOverspeed = { value -> pillOverspeed = value; true }
+            bridge.onSaveCameraFeedUrl = { url -> savedUrl = url; url.startsWith("https://") }
+            bridge.onImportCameraDb = { importCalls++; true }
+            bridge.onSetCameraSoundEnabled = { value -> cameraSoundEnabled = value; true }
+            bridge.onSetCameraHazardSoundEnabled = { value -> hazardSoundEnabled = value; true }
+            bridge.onSetCameraSoundVolume = { value ->
+                if (value !in 0..100) {
+                    false
+                } else {
+                    soundVolume = value
+                    true
+                }
+            }
+            bridge.onSetCameraSoundDuckMusic = { value -> soundDuckMusic = value; true }
+            bridge.onSetCameraSoundChannel = { value ->
+                if (value !in listOf("main", "bluetooth", "speaker")) {
+                    false
+                } else {
+                    soundChannel = value
+                    true
+                }
+            }
+            bridge.onSetCameraWarnWithoutOverspeed = { value -> warnWithoutOverspeed = value; true }
+            bridge.onPlayCameraSoundTest = { scenario -> soundTestScenario = scenario; true }
+
+            assertEquals("""{"level":"none"}""", bridge.getCameraStateJson())
+            assertTrue(bridge.setCameraEnabled(true))
+            assertTrue(enabled)
+            assertFalse(bridge.setCameraToleranceKmh(12))
+            assertEquals(-1, tolerance)
+            assertTrue(bridge.setCameraToleranceKmh(20))
+            assertEquals(20, tolerance)
+            assertTrue(bridge.setCameraPillOverspeed(true))
+            assertTrue(pillOverspeed)
+            assertTrue(bridge.setCameraSoundEnabled(true))
+            assertTrue(cameraSoundEnabled)
+            assertTrue(bridge.setCameraHazardSoundEnabled(true))
+            assertTrue(hazardSoundEnabled)
+            assertFalse(bridge.setCameraSoundVolume(101))
+            assertEquals(-1, soundVolume)
+            assertTrue(bridge.setCameraSoundVolume(55))
+            assertEquals(55, soundVolume)
+            assertTrue(bridge.setCameraSoundDuckMusic(true))
+            assertTrue(soundDuckMusic)
+            assertFalse(bridge.setCameraSoundChannel("wired"))
+            assertEquals("", soundChannel)
+            assertTrue(bridge.setCameraSoundChannel("speaker"))
+            assertEquals("speaker", soundChannel)
+            assertTrue(bridge.setCameraWarnWithoutOverspeed(true))
+            assertTrue(warnWithoutOverspeed)
+            assertTrue(bridge.playCameraSoundTest("overspeed"))
+            assertEquals("overspeed", soundTestScenario)
+            assertTrue(bridge.saveCameraFeedUrl("https://feed.example/cameras.json"))
+            assertEquals("https://feed.example/cameras.json", savedUrl)
+            assertFalse(bridge.saveCameraFeedUrl("http://evil.example/feed.json"))
+            assertTrue(bridge.importCameraDb())
+            assertEquals(1, importCalls)
+
+            bridge.onImportCameraDb = null
+            assertFalse(bridge.importCameraDb())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `ObdSpeedProbe formats command, monotonic deltas, uiVisible, and engineActive`() {
+        val probe = ObdSpeedProbe()
+        val first = probe.formatSample(
+            command = "010d\r",
+            elapsedMs = 10_000L,
+            speedKmh = 60,
+            uiVisible = true,
+            engineActive = true,
+        )
+        val second = probe.formatSample(
+            command = "010D1\r",
+            elapsedMs = 10_450L,
+            speedKmh = 64,
+            uiVisible = false,
+            engineActive = true,
+        )
+        val third = probe.formatSample(
+            command = "010D",
+            elapsedMs = 15_450L,
+            speedKmh = null,
+            uiVisible = false,
+            engineActive = false,
+        )
+
+        assertEquals("cmd=010D elapsedMs=10000 deltaMs=-1 speedKmh=60 uiVisible=true engineActive=true", first)
+        assertEquals("cmd=010D1 elapsedMs=10450 deltaMs=450 speedKmh=64 uiVisible=false engineActive=true", second)
+        assertEquals("cmd=010D elapsedMs=15450 deltaMs=5000 speedKmh=null uiVisible=false engineActive=false", third)
     }
 }

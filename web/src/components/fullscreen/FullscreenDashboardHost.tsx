@@ -4,6 +4,7 @@ import type {
   TelemetryData,
 } from '../../types/dashboard';
 import type { LiveTelemetryStore } from '../../utils/liveTelemetryStore';
+import type { CameraAlertLevel } from '../../utils/cameraBridge';
 import { DashDualDials } from './DashDualDials';
 
 interface FullscreenDashboardHostProps {
@@ -13,6 +14,8 @@ interface FullscreenDashboardHostProps {
   settings: DashboardSettings;
   resolvedTheme: 'dark' | 'light';
   ceremonyReady?: boolean;
+  cameraLevel?: CameraAlertLevel;
+  cameraExcessKmh?: number;
 }
 
 export function FullscreenDashboardHost({
@@ -22,6 +25,8 @@ export function FullscreenDashboardHost({
   settings,
   resolvedTheme,
   ceremonyReady = true,
+  cameraLevel = 'none',
+  cameraExcessKmh = 0,
 }: FullscreenDashboardHostProps) {
   return (
     <div
@@ -36,6 +41,8 @@ export function FullscreenDashboardHost({
         settings={settings}
         resolvedTheme={resolvedTheme}
         ceremonyReady={ceremonyReady}
+        cameraLevel={cameraLevel}
+        cameraExcessKmh={cameraExcessKmh}
       />
     </div>
   );

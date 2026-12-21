@@ -19,6 +19,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class FloatingPillView(context: Context) : View(context) {
@@ -80,6 +81,61 @@ class FloatingPillView(context: Context) : View(context) {
     private val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(61, 0, 0, 0)
     }
+    private val cameraSpeedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        textSize = sp(17.5f)
+    }
+    private val cameraUnitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        textSize = sp(10.5f)
+    }
+    private val cameraExcessPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        letterSpacing = 0.02f
+        textSize = sp(11.5f)
+    }
+    private val cameraDistancePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        textAlign = Paint.Align.CENTER
+        letterSpacing = 0.01f
+        textSize = sp(12f)
+    }
+    private val hazardLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        letterSpacing = 0.01f
+        textSize = sp(14.5f)
+    }
+    private val hazardDistancePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        textSize = sp(14.5f)
+    }
+    private val hazardCaptionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        textAlign = Paint.Align.CENTER
+        letterSpacing = 0.01f
+        textSize = sp(12f)
+    }
+    private val cameraSignRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = COLOR_SIGN_RING
+    }
+    private val cameraSignFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val cameraSignTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+        textSize = sp(13f)
+        color = COLOR_SIGN_TEXT
+    }
+    private val hazardSignDrawer = HazardSignDrawer(context)
+    private val hazardDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -90,11 +146,14 @@ class FloatingPillView(context: Context) : View(context) {
     private val rect = RectF()
 
     private var payload = FloatingPillPayload()
+    private var cameraAlert = FloatingPillCameraAlert()
     private var pulseAnimator: ValueAnimator? = null
     private var pulseFactor = 0f
     private var bounceAnimator: ValueAnimator? = null
     private var bounceScale = 1f
     private var userScale = 1f
+    private var userScaleX = 1f
+    private var userScaleY = 1f
     private var baseContentWidth = 0
     private var baseContentHeight = 0
     private var currentStyle = "dark"
@@ -103,14 +162,26 @@ class FloatingPillView(context: Context) : View(context) {
 
     private val minWidthPx = dp(168)
     private val heightPx = dp(48)
+    private val enlargedWidthPx = dp(232)
+    private val enlargedHeightPx = dp(88)
+    private val enlargedCornerRadiusPx = dp(20).toFloat()
     private val paddingLeftPx = dp(12)
     private val paddingRightPx = dp(15)
     private val gapPx = dp(8)
     private val dotSizePx = dp(8)
     private val iconSizePx = dp(17)
     private val alertIconSizePx = dp(18)
+    private val enlargedAlertIconSizePx = dp(22)
+    private val hazardSignSlotWidthPx = dp(48)
+    private val hazardSignSlotHeightPx = dp(34)
+    private val hazardDividerGapPx = dp(7)
+    private val hazardDividerHeightPx = dp(16)
+    private val cameraSignSizePx = dp(30)
+    private val enlargedCameraSignSizePx = dp(34)
     private val tagHeightPx = dp(20)
+    private val enlargedTagHeightPx = dp(24)
     private val tagPadPx = dp(7)
+    private val enlargedTagPadPx = dp(9)
     private val trackInsetPx = dp(16)
     private val trackBottomPx = dp(4)
     private val trackHeightPx = dp(3)
@@ -131,8 +202,17 @@ class FloatingPillView(context: Context) : View(context) {
     val scaleFactor: Float
         get() = userScale
 
+    val enlargedScaleX: Float
+        get() = userScaleX
+
+    val enlargedScaleY: Float
+        get() = userScaleY
+
+    val isEnlargedLayoutActive: Boolean
+        get() = isEnlargedActive()
+
     fun setUserScale(scale: Float) {
-        val clamped = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+        val clamped = FloatingPillSizing.clampCompactScale(scale)
         if (abs(clamped - userScale) < 0.001f) return
         userScale = clamped
         updateCornerRadius()
@@ -140,11 +220,45 @@ class FloatingPillView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setUserScaleX(scale: Float) {
+        val clamped = FloatingPillSizing.clampEnlargedScale(scale)
+        if (abs(clamped - userScaleX) < 0.001f) return
+        userScaleX = clamped
+        updateCornerRadius()
+        requestLayout()
+        invalidate()
+    }
+
+    fun setUserScaleY(scale: Float) {
+        val clamped = FloatingPillSizing.clampEnlargedScale(scale)
+        if (abs(clamped - userScaleY) < 0.001f) return
+        userScaleY = clamped
+        updateCornerRadius()
+        requestLayout()
+        invalidate()
+    }
+
+    private fun isEnlargedActive(): Boolean =
+        FloatingPillSizing.usesEnlargedLayout(payload.sizeMode)
+
     private val effectiveScale: Float
         get() = userScale * bounceScale
 
+    private val effectiveScaleX: Float
+        get() = (if (isEnlargedActive()) userScaleX else userScale) * bounceScale
+
+    private val effectiveScaleY: Float
+        get() = (if (isEnlargedActive()) userScaleY else userScale) * bounceScale
+
+    private fun resolvedCornerRadius(): Float =
+        if (isEnlargedActive()) {
+            enlargedCornerRadiusPx * min(effectiveScaleX, effectiveScaleY)
+        } else {
+            heightPx * effectiveScale / 2f
+        }
+
     private fun updateCornerRadius() {
-        backgroundDrawable.cornerRadius = heightPx * effectiveScale / 2f
+        backgroundDrawable.cornerRadius = resolvedCornerRadius()
     }
 
     fun updatePayload(next: FloatingPillPayload) {
@@ -157,6 +271,20 @@ class FloatingPillView(context: Context) : View(context) {
         requestLayout()
         invalidate()
         if (!hadBanner && isReadyBanner() && visibility == View.VISIBLE) {
+            playModeSwitchPulse()
+        }
+    }
+
+    fun updateCameraAlert(next: FloatingPillCameraAlert) {
+        if (next == cameraAlert) return
+        val wasActive = cameraAlert.active
+        cameraAlert = next
+        configureTheme()
+        contentDescription = buildContentDescription()
+        syncPulse()
+        requestLayout()
+        invalidate()
+        if (!wasActive && next.active && visibility == View.VISIBLE) {
             playModeSwitchPulse()
         }
     }
@@ -233,7 +361,7 @@ class FloatingPillView(context: Context) : View(context) {
     private fun bannerText(): String = payload.infoBannerText.trim()
 
     private fun isReadyBanner(): Boolean =
-        activeAlertLevel() == null && bannerText().isNotEmpty()
+        activeAlertLevel() == null && !cameraAlert.active && bannerText().isNotEmpty()
 
     private fun contentMode(): String = when (payload.contentMode) {
         "temps", "mix" -> payload.contentMode
@@ -297,6 +425,33 @@ class FloatingPillView(context: Context) : View(context) {
             val label = alertLabelText(level)
             return if (level == "crit") "Критическая тревога: $label" else "Предупреждение: $label"
         }
+        if (cameraAlert.active) {
+            if (cameraAlert.isHazard) {
+                val distance = FloatingPillCameraAlert.formatHazardDistanceLabel(
+                    cameraAlert.distanceM,
+                    cameraAlert.isPassed,
+                )
+                val distancePart = if (distance.isNotEmpty()) ", $distance" else ""
+                return if (cameraAlert.overspeed) {
+                    "Превышение у опасности: ${cameraAlert.hazardLabel}, " +
+                        "превышение ${cameraAlert.excessKmh} км/ч$distancePart"
+                } else {
+                    "Опасность: ${cameraAlert.hazardLabel}$distancePart"
+                }
+            }
+            val limit = cameraAlert.speedLimitKmh?.let { "$it км/ч" } ?: "неизвестно"
+            val speed = cameraAlert.currentSpeedKmh?.let { ", скорость $it км/ч" } ?: ""
+            val distance = FloatingPillCameraAlert.formatDistanceLabel(
+                cameraAlert.distanceM,
+                cameraAlert.isPassed,
+            )
+            val distancePart = if (distance.isNotEmpty()) ", $distance" else ""
+            return if (cameraAlert.overspeed) {
+                "Превышение в зоне камеры: ограничение $limit$speed, превышение ${cameraAlert.excessKmh} км/ч$distancePart"
+            } else {
+                "Зона камеры: ограничение $limit$speed$distancePart"
+            }
+        }
         if (isReadyBanner()) return bannerText()
         val coolant = effectiveCoolant()
         val atf = effectiveAtf()
@@ -340,7 +495,10 @@ class FloatingPillView(context: Context) : View(context) {
     }
 
     private fun syncPulse() {
-        val shouldPulse = activeAlertLevel() == "crit" && visibility == View.VISIBLE && isAttachedToWindow
+        val level = activeAlertLevel()
+        val shouldPulse = visibility == View.VISIBLE && isAttachedToWindow &&
+            (level == "crit" ||
+                (level == null && cameraAlert.active && cameraAlert.overspeed && !cameraAlert.isHazard))
         if (!shouldPulse) {
             if (pulseAnimator != null) stopPulse()
             return
@@ -391,7 +549,7 @@ class FloatingPillView(context: Context) : View(context) {
             }
             backgroundDrawable.apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = heightPx * effectiveScale / 2f
+                cornerRadius = resolvedCornerRadius()
                 setColor(bgColor)
                 setStroke(dp(2), borderColor)
             }
@@ -401,10 +559,60 @@ class FloatingPillView(context: Context) : View(context) {
             return
         }
 
+        if (cameraAlert.active) {
+            val overspeed = cameraAlert.overspeed
+            val bgColor: Int
+            val borderColor: Int
+            var textColor = Color.WHITE
+            if (cameraAlert.isHazard) {
+                val topColor = Color.parseColor("#4B5563")
+                val bottomColor = Color.parseColor("#374151")
+                borderColor = Color.parseColor("#9CA3AF")
+                textColor = Color.WHITE
+                hazardDistancePaint.color = Color.parseColor("#E5E7EB")
+                hazardCaptionPaint.color = Color.argb(230, 255, 255, 255)
+                hazardDividerPaint.color = Color.argb(82, 255, 255, 255)
+                trackPaint.color = Color.argb(56, 255, 255, 255)
+                fillPaint.color = Color.WHITE
+                backgroundDrawable.apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = resolvedCornerRadius()
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    setColors(intArrayOf(topColor, bottomColor))
+                    setStroke(dp(2), borderColor)
+                }
+                hazardLabelPaint.color = textColor
+                return
+            }
+            bgColor = if (overspeed) Color.parseColor("#DC1E46") else Color.parseColor("#065F46")
+            if (overspeed) {
+                val base = Color.parseColor("#FECDD3")
+                val alpha = (255f * (0.5f + 0.5f * pulseFactor)).roundToInt().coerceIn(0, 255)
+                borderColor = Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base))
+                textColor = Color.WHITE
+            } else {
+                borderColor = Color.parseColor("#6EE7B7")
+                textColor = Color.parseColor("#ECFDF5")
+            }
+            backgroundDrawable.apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = resolvedCornerRadius()
+                setColor(bgColor)
+                setStroke(dp(2), borderColor)
+            }
+            cameraSpeedPaint.color = textColor
+            cameraUnitPaint.color = withAlpha(textColor, 0.82f)
+            cameraExcessPaint.color = textColor
+            cameraDistancePaint.color = withAlpha(textColor, 0.9f)
+            trackPaint.color = Color.argb(56, 255, 255, 255)
+            fillPaint.color = textColor
+            return
+        }
+
         if (isReadyBanner()) {
             backgroundDrawable.apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = heightPx * effectiveScale / 2f
+                cornerRadius = resolvedCornerRadius()
                 setColors(intArrayOf(COLOR_READY_BG_START, COLOR_READY_BG_END))
                 setStroke(dp(2), COLOR_READY_BORDER)
             }
@@ -470,7 +678,7 @@ class FloatingPillView(context: Context) : View(context) {
 
         backgroundDrawable.apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = heightPx * effectiveScale / 2f
+            cornerRadius = resolvedCornerRadius()
             setColor(bgColor)
             setStroke(borderWidthPx, borderColor)
         }
@@ -507,6 +715,25 @@ class FloatingPillView(context: Context) : View(context) {
 
     private fun configureTheme() = applyAppearance()
 
+    private fun applyLayoutMetrics() {
+        val enlarged = isEnlargedActive()
+        hoursPaint.textSize = sp(if (enlarged) 21f else 18f)
+        unitPaint.textSize = sp(if (enlarged) 13f else 12f)
+        limitPaint.textSize = sp(if (enlarged) 13f else 11.5f)
+        labelPaint.textSize = sp(if (enlarged) 12f else 11f)
+        tempValuePaint.textSize = sp(if (enlarged) 21f else 18f)
+        mixValuePaint.textSize = sp(if (enlarged) 18.5f else 16.5f)
+        mixUnitPaint.textSize = sp(if (enlarged) 12.5f else 11f)
+        cameraSpeedPaint.textSize = sp(if (enlarged) 24f else 17.5f)
+        cameraUnitPaint.textSize = sp(if (enlarged) 13f else 10.5f)
+        cameraExcessPaint.textSize = sp(if (enlarged) 13f else 11.5f)
+        hazardLabelPaint.textSize = sp(if (enlarged) 17.5f else 14.5f)
+        hazardDistancePaint.textSize = sp(14.5f)
+        alertLabelPaint.textSize = sp(if (enlarged) 18.5f else 15.5f)
+        alertTagPaint.textSize = sp(if (enlarged) 12f else 10f)
+        bannerPaint.textSize = sp(if (enlarged) 18.5f else 15.5f)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         syncPulse()
@@ -528,46 +755,32 @@ class FloatingPillView(context: Context) : View(context) {
         }
     }
 
-    private fun measureHoursWidth(): Float {
-        val hoursText = formatHours()
-        val unitText = "ч"
-        val limitText = "/${formatLimit()}"
-        return paddingLeftPx +
-            dotSizePx +
+    private fun hoursRowWidth(): Float =
+        dotSizePx +
             gapPx +
             iconSizePx +
             gapPx +
-            hoursPaint.measureText(hoursText) +
+            hoursPaint.measureText(formatHours()) +
             dp(2) +
-            unitPaint.measureText(unitText) +
+            unitPaint.measureText("ч") +
             gapPx +
-            limitPaint.measureText(limitText) +
-            paddingRightPx
-    }
+            limitPaint.measureText("/${formatLimit()}")
 
-    private fun measureTempsWidth(): Float {
-        val coolantText = formatTemp(effectiveCoolant())
-        val atfText = formatTemp(effectiveAtf())
-        return paddingLeftPx +
-            dotSizePx +
+    private fun tempsRowWidth(): Float =
+        dotSizePx +
             gapPx +
             labelPaint.measureText("ОЖ") +
             labelGapPx +
-            tempValuePaint.measureText(coolantText) +
+            tempValuePaint.measureText(formatTemp(effectiveCoolant())) +
             pairGapPx +
             dividerWidthPx +
             pairGapPx +
             labelPaint.measureText("АКПП") +
             labelGapPx +
-            tempValuePaint.measureText(atfText) +
-            paddingRightPx
-    }
+            tempValuePaint.measureText(formatTemp(effectiveAtf()))
 
-    private fun measureMixWidth(): Float {
-        val coolantText = formatTemp(effectiveCoolant())
-        val atfText = formatTemp(effectiveAtf())
-        return paddingLeftPx +
-            dotSizePx +
+    private fun mixRowWidth(): Float =
+        dotSizePx +
             gapPx +
             mixValuePaint.measureText(formatHours()) +
             dp(1) +
@@ -575,31 +788,116 @@ class FloatingPillView(context: Context) : View(context) {
             pairGapPx +
             dividerWidthPx +
             pairGapPx +
-            mixValuePaint.measureText(coolantText) +
+            mixValuePaint.measureText(formatTemp(effectiveCoolant())) +
             dp(2) +
             limitPaint.measureText("/") +
             dp(2) +
-            mixValuePaint.measureText(atfText) +
-            paddingRightPx
+            mixValuePaint.measureText(formatTemp(effectiveAtf()))
+
+    private fun measureHoursWidth(): Float =
+        paddingLeftPx + hoursRowWidth() + paddingRightPx
+
+    private fun measureTempsWidth(): Float =
+        paddingLeftPx + tempsRowWidth() + paddingRightPx
+
+    private fun measureMixWidth(): Float =
+        paddingLeftPx + mixRowWidth() + paddingRightPx
+
+    private fun cameraRowWidth(): Float {
+        val signSize = currentCameraSignSize()
+        val tagPad = currentTagPad()
+        val speedText = cameraAlert.currentSpeedKmh?.toString() ?: "\u2014"
+        val excessText = if (cameraAlert.overspeed && cameraAlert.excessKmh > 0) {
+            "+${cameraAlert.excessKmh}"
+        } else {
+            ""
+        }
+        return signSize +
+            gapPx +
+            cameraSpeedPaint.measureText(speedText) +
+            dp(2) +
+            cameraUnitPaint.measureText("км/ч") +
+            (if (excessText.isNotEmpty()) gapPx + cameraExcessPaint.measureText(excessText) + tagPad * 2 else 0f)
     }
 
+    private fun measureCameraWidth(): Float =
+        paddingLeftPx + cameraRowWidth() + paddingRightPx
+
+    private fun hazardRowWidth(label: String, distance: String): Float =
+        hazardSignSlotWidthPx +
+            gapPx +
+            hazardLabelPaint.measureText(label) +
+            (if (distance.isNotEmpty()) {
+                hazardDividerGapPx * 2 + dividerWidthPx + hazardDistancePaint.measureText(distance)
+            } else 0f)
+
+    private fun compactHazardDistance(): String =
+        FloatingPillCameraAlert.formatShortDistanceLabel(cameraAlert.distanceM)
+
+    private fun compactHazardLabel(): String {
+        val distance = compactHazardDistance()
+        val reserved = paddingLeftPx + paddingRightPx + hazardSignSlotWidthPx + gapPx +
+            (if (distance.isNotEmpty()) {
+                hazardDividerGapPx * 2 + dividerWidthPx + hazardDistancePaint.measureText(distance)
+            } else 0f)
+        return fittedHazardLabel(enlargedWidthPx - reserved)
+    }
+
+    private fun measureHazardWidth(): Float =
+        paddingLeftPx + hazardRowWidth(compactHazardLabel(), compactHazardDistance()) + paddingRightPx
+
+    private fun fittedHazardLabel(maxWidth: Float): String =
+        FloatingPillSizing.ellipsize(
+            cameraAlert.hazardLabel,
+            maxWidth,
+            measure = { hazardLabelPaint.measureText(it) },
+        )
+
+    private fun currentCameraSignSize(): Float =
+        (if (isEnlargedActive()) enlargedCameraSignSizePx else cameraSignSizePx).toFloat()
+
+    private fun currentAlertIconSize(): Float =
+        (if (isEnlargedActive()) enlargedAlertIconSizePx else alertIconSizePx).toFloat()
+
+    private fun alertRowWidth(level: String): Float {
+        val label = alertLabelText(level)
+        val tag = alertTagText()
+        val tagPad = currentTagPad()
+        return currentAlertIconSize() +
+            gapPx +
+            alertLabelPaint.measureText(label) +
+            (if (tag.isNotEmpty()) gapPx + alertTagPaint.measureText(tag) + tagPad * 2 else 0f)
+    }
+
+    private fun bannerRowWidth(): Float =
+        currentAlertIconSize() + gapPx + bannerPaint.measureText(bannerText())
+
+    private fun currentTagHeight(): Float =
+        (if (isEnlargedActive()) enlargedTagHeightPx else tagHeightPx).toFloat()
+
+    private fun currentTagPad(): Float =
+        (if (isEnlargedActive()) enlargedTagPadPx else tagPadPx).toFloat()
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        applyLayoutMetrics()
+        if (isEnlargedActive()) {
+            baseContentWidth = enlargedWidthPx
+            baseContentHeight = enlargedHeightPx
+            val scaledWidth = ceil(enlargedWidthPx * effectiveScaleX).toInt().coerceAtLeast(1)
+            val scaledHeight = ceil(enlargedHeightPx * effectiveScaleY).toInt().coerceAtLeast(1)
+            setMeasuredDimension(
+                resolveSize(scaledWidth, widthMeasureSpec),
+                resolveSize(scaledHeight, heightMeasureSpec),
+            )
+            return
+        }
         val alertLevel = activeAlertLevel()
         val contentWidth = if (alertLevel != null) {
-            val label = alertLabelText(alertLevel)
-            val tag = alertTagText()
-            paddingLeftPx +
-                alertIconSizePx +
-                gapPx +
-                alertLabelPaint.measureText(label) +
-                (if (tag.isNotEmpty()) gapPx + alertTagPaint.measureText(tag) + tagPadPx * 2 else 0f) +
-                paddingRightPx
+            paddingLeftPx + alertRowWidth(alertLevel) + paddingRightPx
+        } else if (cameraAlert.active) {
+            if (cameraAlert.isHazard) measureHazardWidth() else measureCameraWidth()
         } else if (isReadyBanner()) {
-            paddingLeftPx +
-                alertIconSizePx +
-                gapPx +
-                bannerPaint.measureText(bannerText()) +
-                paddingRightPx
+            paddingLeftPx + bannerRowWidth() + paddingRightPx
         } else {
             when (contentMode()) {
                 "temps" -> measureTempsWidth()
@@ -626,6 +924,11 @@ class FloatingPillView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        applyLayoutMetrics()
+        if (isEnlargedActive()) {
+            drawEnlarged(canvas)
+            return
+        }
         val scaled = effectiveScale != 1f
         if (scaled) {
             canvas.save()
@@ -634,6 +937,8 @@ class FloatingPillView(context: Context) : View(context) {
         val alertLevel = activeAlertLevel()
         if (alertLevel != null) {
             drawAlert(canvas, alertLevel)
+        } else if (cameraAlert.active) {
+            if (cameraAlert.isHazard) drawHazard(canvas) else drawCamera(canvas)
         } else if (isReadyBanner()) {
             drawReadyBanner(canvas)
         } else {
@@ -649,8 +954,12 @@ class FloatingPillView(context: Context) : View(context) {
     }
 
     private fun drawHours(canvas: Canvas) {
-        val cy = contentHeightPx / 2f - dp(1)
-        var x = paddingLeftPx.toFloat()
+        drawHoursRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f - dp(1))
+        drawResourceTrack(canvas)
+    }
+
+    private fun drawHoursRow(canvas: Canvas, startX: Float, cy: Float) {
+        var x = startX
 
         canvas.drawCircle(x + dotSizePx / 2f, cy, dotSizePx / 2f, dotPaint)
         x += dotSizePx + gapPx
@@ -671,13 +980,14 @@ class FloatingPillView(context: Context) : View(context) {
         x += unitPaint.measureText("ч") + gapPx
 
         canvas.drawText("/${formatLimit()}", x, baseline, limitPaint)
-
-        drawResourceTrack(canvas)
     }
 
     private fun drawTemps(canvas: Canvas) {
-        val cy = contentHeightPx / 2f - dp(1)
-        var x = paddingLeftPx.toFloat()
+        drawTempsRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f - dp(1))
+    }
+
+    private fun drawTempsRow(canvas: Canvas, startX: Float, cy: Float) {
+        var x = startX
 
         canvas.drawCircle(x + dotSizePx / 2f, cy, dotSizePx / 2f, dotPaint)
         x += dotSizePx + gapPx
@@ -705,8 +1015,12 @@ class FloatingPillView(context: Context) : View(context) {
     }
 
     private fun drawMix(canvas: Canvas) {
-        val cy = contentHeightPx / 2f - dp(1)
-        var x = paddingLeftPx.toFloat()
+        drawMixRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f - dp(1))
+        drawResourceTrack(canvas)
+    }
+
+    private fun drawMixRow(canvas: Canvas, startX: Float, cy: Float) {
+        var x = startX
 
         canvas.drawCircle(x + dotSizePx / 2f, cy, dotSizePx / 2f, dotPaint)
         x += dotSizePx + gapPx
@@ -738,8 +1052,295 @@ class FloatingPillView(context: Context) : View(context) {
         val atfText = formatTemp(atf)
         mixValuePaint.color = tempColor(atf, isAtf = true)
         canvas.drawText(atfText, x, valueBaseline, mixValuePaint)
+    }
 
-        drawResourceTrack(canvas)
+    private fun drawEnlarged(canvas: Canvas) {
+        val sx = effectiveScaleX
+        val sy = effectiveScaleY
+        val baseW = enlargedWidthPx.toFloat()
+        val baseH = enlargedHeightPx.toFloat()
+        val viewW = width.toFloat().takeIf { it > 0f } ?: (baseW * sx)
+        val viewH = height.toFloat().takeIf { it > 0f } ?: (baseH * sy)
+        val contentScale = min(viewW / baseW, viewH / baseH).coerceAtLeast(0.01f)
+        val padTop = dp(12) * sy
+        val padBottom = dp(12) * sy
+        val padH = dp(15) * sx
+
+        val alertLevel = activeAlertLevel()
+        val hazardActive = alertLevel == null && cameraAlert.active && cameraAlert.isHazard
+        val cameraActive = alertLevel == null && cameraAlert.active && !cameraAlert.isHazard
+        val bannerActive = alertLevel == null && !hazardActive && !cameraActive && isReadyBanner()
+        val mode = when {
+            alertLevel != null -> "alert"
+            hazardActive -> "hazard"
+            cameraActive -> "camera"
+            bannerActive -> "banner"
+            else -> contentMode()
+        }
+        val rowHeight = when (mode) {
+            "alert" -> maxOf(
+                currentAlertIconSize(),
+                currentTagHeight(),
+                alertLabelPaint.descent() - alertLabelPaint.ascent(),
+                alertTagPaint.descent() - alertTagPaint.ascent(),
+            )
+            "banner" -> maxOf(
+                currentAlertIconSize(),
+                bannerPaint.descent() - bannerPaint.ascent(),
+            )
+            "hazard" -> maxOf(
+                currentAlertIconSize(),
+                hazardSignSlotHeightPx.toFloat(),
+                hazardLabelPaint.descent() - hazardLabelPaint.ascent(),
+            )
+            "camera" -> maxOf(
+                currentCameraSignSize(),
+                maxOf(
+                    currentTagHeight(),
+                    cameraSpeedPaint.descent() - cameraSpeedPaint.ascent(),
+                ),
+            )
+            else -> max(
+                max(
+                    hoursPaint.descent() - hoursPaint.ascent(),
+                    max(
+                        tempValuePaint.descent() - tempValuePaint.ascent(),
+                        mixValuePaint.descent() - mixValuePaint.ascent(),
+                    ),
+                ),
+                max(dotSizePx.toFloat(), iconSizePx.toFloat()),
+            )
+        }
+        val rowOffsetX = (viewW - baseW * contentScale) / 2f
+        val rowTop = when (mode) {
+            "alert", "banner" -> (viewH - rowHeight * contentScale) / 2f
+            "hazard" -> dp(9) * sy
+            else -> padTop
+        }
+        canvas.save()
+        canvas.translate(rowOffsetX, rowTop)
+        canvas.scale(contentScale, contentScale)
+        val cy = rowHeight / 2f
+        when (mode) {
+            "alert" -> {
+                val level = alertLevel ?: "warn"
+                val baseLabelSize = sp(18.5f)
+                val maxRowWidth = (baseW - dp(10) * 2f).coerceAtLeast(1f)
+                val iconSize = currentAlertIconSize()
+                val tag = alertTagText()
+                val tagWidth = if (tag.isNotEmpty()) {
+                    gapPx + alertTagPaint.measureText(tag) + currentTagPad() * 2f
+                } else {
+                    0f
+                }
+                val maxLabelWidth = (maxRowWidth - iconSize - gapPx - tagWidth).coerceAtLeast(1f)
+                val rawLabel = alertLabelText(level)
+                val labelSize = FloatingPillSizing.fitTextSize(
+                    baseSize = baseLabelSize,
+                    minSize = sp(12f),
+                    maxWidth = maxLabelWidth,
+                    step = sp(0.5f),
+                ) { size ->
+                    alertLabelPaint.textSize = size
+                    alertLabelPaint.measureText(rawLabel)
+                }
+                alertLabelPaint.textSize = labelSize
+                val label = FloatingPillSizing.ellipsize(
+                    rawLabel,
+                    maxLabelWidth,
+                    measure = { alertLabelPaint.measureText(it) },
+                )
+                val rowWidth = iconSize + gapPx + alertLabelPaint.measureText(label) + tagWidth
+                val startX = FloatingPillSizing.centeredRowStartX(baseW, rowWidth, dp(10).toFloat())
+                drawAlertRow(canvas, startX, cy, level, labelOverride = label)
+                alertLabelPaint.textSize = baseLabelSize
+            }
+            "banner" -> {
+                val baseBannerSize = sp(18.5f)
+                val maxRowWidth = (baseW - dp(10) * 2f).coerceAtLeast(1f)
+                val iconSize = currentAlertIconSize()
+                val maxTextWidth = (maxRowWidth - iconSize - gapPx).coerceAtLeast(1f)
+                val rawBanner = bannerText()
+                val textSize = FloatingPillSizing.fitTextSize(
+                    baseSize = baseBannerSize,
+                    minSize = sp(12f),
+                    maxWidth = maxTextWidth,
+                    step = sp(0.5f),
+                ) { size ->
+                    bannerPaint.textSize = size
+                    bannerPaint.measureText(rawBanner)
+                }
+                bannerPaint.textSize = textSize
+                val text = FloatingPillSizing.ellipsize(
+                    rawBanner,
+                    maxTextWidth,
+                    measure = { bannerPaint.measureText(it) },
+                )
+                val rowWidth = iconSize + gapPx + bannerPaint.measureText(text)
+                val startX = FloatingPillSizing.centeredRowStartX(baseW, rowWidth, dp(10).toFloat())
+                drawReadyBannerRow(canvas, startX, cy, textOverride = text)
+                bannerPaint.textSize = baseBannerSize
+            }
+            "hazard" -> {
+                val baseLabelSize = sp(17.5f)
+                hazardLabelPaint.textSize = baseLabelSize
+                val maxLabelWidth = (baseW - dp(10) * 2f - hazardSignSlotWidthPx - gapPx).coerceAtLeast(1f)
+                val labelSize = FloatingPillSizing.fitTextSize(
+                    baseSize = baseLabelSize,
+                    minSize = sp(11f),
+                    maxWidth = maxLabelWidth,
+                    step = sp(0.5f),
+                ) { size ->
+                    hazardLabelPaint.textSize = size
+                    hazardLabelPaint.measureText(cameraAlert.hazardLabel)
+                }
+                hazardLabelPaint.textSize = labelSize
+                val label = FloatingPillSizing.ellipsize(
+                    cameraAlert.hazardLabel,
+                    maxLabelWidth,
+                    measure = { hazardLabelPaint.measureText(it) },
+                )
+                drawHazardRow(
+                    canvas = canvas,
+                    startX = FloatingPillSizing.centeredRowStartX(
+                        baseW,
+                        hazardRowWidth(label, ""),
+                        dp(10).toFloat(),
+                    ),
+                    cy = cy,
+                    label = label,
+                    inlineDistance = false,
+                )
+                hazardLabelPaint.textSize = baseLabelSize
+            }
+            "camera" -> drawCameraRow(canvas, (baseW - cameraRowWidth()) / 2f, cy)
+            "temps" -> drawTempsRow(canvas, (baseW - tempsRowWidth()) / 2f, cy)
+            "mix" -> drawMixRow(canvas, (baseW - mixRowWidth()) / 2f, cy)
+            else -> drawHoursRow(canvas, (baseW - hoursRowWidth()) / 2f, cy)
+        }
+        canvas.restore()
+
+        val barsLeft = padH
+        val barsWidth = viewW - padH * 2f
+        val barHeight = dp(5) * contentScale
+        val tempBarHeight = dp(6) * contentScale
+        val barGap = dp(6) * contentScale
+        val pairGap = dp(8) * sx
+        val bottom = viewH - padBottom
+        if (mode == "hazard") {
+            val caption = FloatingPillCameraAlert.formatHazardDistanceLabel(
+                cameraAlert.distanceM,
+                cameraAlert.isPassed,
+            )
+            if (caption.isNotEmpty()) {
+                val barHeight = dp(6f) * contentScale
+                val barTop = FloatingPillSizing.enlargedBottomBarTop(viewH, padBottom, barHeight)
+                val rowBottom = padTop + rowHeight * contentScale
+                hazardCaptionPaint.textSize = sp(12.5f) * contentScale
+                val captionCy = (rowBottom + barTop) / 2f
+                val captionBaseline = captionCy - (hazardCaptionPaint.ascent() + hazardCaptionPaint.descent()) / 2f
+                canvas.drawText(caption, viewW / 2f, captionBaseline, hazardCaptionPaint)
+                val barLeft = rowOffsetX + dp(15f) * contentScale
+                val barWidth = baseW * contentScale - dp(30f) * contentScale
+                drawEnlargedBar(
+                    canvas = canvas,
+                    left = barLeft,
+                    top = barTop,
+                    barWidth = barWidth,
+                    barHeight = barHeight,
+                    fraction = FloatingPillSizing.distanceBarFraction(
+                        cameraAlert.distanceM,
+                        cameraAlert.zoneDistanceM,
+                    ),
+                    fillColor = fillPaint.color,
+                )
+            }
+        }
+        if (mode == "camera") {
+            val distanceLabel = FloatingPillCameraAlert.formatDistanceLabel(
+                cameraAlert.distanceM,
+                cameraAlert.isPassed,
+            )
+            if (distanceLabel.isNotEmpty()) {
+                val rowBottom = padTop + rowHeight * contentScale
+                val barTop = bottom - tempBarHeight
+                cameraDistancePaint.textSize = sp(12f) * contentScale
+                val labelCy = (rowBottom + barTop) / 2f
+                val labelBaseline = labelCy - (cameraDistancePaint.ascent() + cameraDistancePaint.descent()) / 2f
+                canvas.drawText(distanceLabel, viewW / 2f, labelBaseline, cameraDistancePaint)
+            }
+            drawEnlargedBar(
+                canvas = canvas,
+                left = barsLeft,
+                top = bottom - tempBarHeight,
+                barWidth = barsWidth,
+                barHeight = tempBarHeight,
+                fraction = FloatingPillSizing.distanceBarFraction(
+                    cameraAlert.distanceM,
+                    cameraAlert.zoneDistanceM,
+                ),
+                fillColor = fillPaint.color,
+            )
+        }
+        if (mode == "hours" || mode == "mix") {
+            val resourceBottom = if (mode == "mix") bottom - tempBarHeight - barGap else bottom
+            drawEnlargedBar(
+                canvas = canvas,
+                left = barsLeft,
+                top = resourceBottom - barHeight,
+                barWidth = barsWidth,
+                barHeight = barHeight,
+                fraction = (payload.hours / payload.limit).coerceIn(0.0, 1.0).toFloat(),
+                fillColor = fillPaint.color,
+            )
+        }
+        if (mode == "temps" || mode == "mix") {
+            val pairTop = bottom - tempBarHeight
+            val halfWidth = (barsWidth - pairGap) / 2f
+            val coolant = effectiveCoolant()
+            val atf = effectiveAtf()
+            drawEnlargedBar(
+                canvas = canvas,
+                left = barsLeft,
+                top = pairTop,
+                barWidth = halfWidth,
+                barHeight = tempBarHeight,
+                fraction = FloatingPillSizing.tempBarFraction(coolant),
+                fillColor = tempColor(coolant, isAtf = false),
+            )
+            drawEnlargedBar(
+                canvas = canvas,
+                left = barsLeft + halfWidth + pairGap,
+                top = pairTop,
+                barWidth = halfWidth,
+                barHeight = tempBarHeight,
+                fraction = FloatingPillSizing.tempBarFraction(atf),
+                fillColor = tempColor(atf, isAtf = true),
+            )
+        }
+    }
+
+    private fun drawEnlargedBar(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        barWidth: Float,
+        barHeight: Float,
+        fraction: Float,
+        fillColor: Int,
+    ) {
+        if (barWidth <= 0f || barHeight <= 0f) return
+        val radius = barHeight / 2f
+        rect.set(left, top, left + barWidth, top + barHeight)
+        canvas.drawRoundRect(rect, radius, radius, trackPaint)
+        val fillWidth = barWidth * fraction.coerceIn(0f, 1f)
+        if (fillWidth <= 0f) return
+        val previousColor = fillPaint.color
+        fillPaint.color = fillColor
+        val fillRadius = min(radius, fillWidth / 2f)
+        rect.set(left, top, left + fillWidth, top + barHeight)
+        canvas.drawRoundRect(rect, fillRadius, fillRadius, fillPaint)
+        fillPaint.color = previousColor
     }
 
     private fun drawDivider(canvas: Canvas, x: Float, cy: Float) {
@@ -768,23 +1369,35 @@ class FloatingPillView(context: Context) : View(context) {
     }
 
     private fun drawAlert(canvas: Canvas, level: String) {
-        val cy = contentHeightPx / 2f - dp(1)
-        var x = paddingLeftPx.toFloat()
+        drawAlertRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f - dp(1), level)
+    }
+
+    private fun drawAlertRow(
+        canvas: Canvas,
+        startX: Float,
+        cy: Float,
+        level: String,
+        labelOverride: String? = null,
+    ) {
+        var x = startX
+        val iconSize = currentAlertIconSize()
+        val tagHeight = currentTagHeight()
+        val tagPad = currentTagPad()
 
         val icon = if (level == "crit") critIcon else warnIcon
-        val iconTop = cy - alertIconSizePx / 2f
+        val iconTop = cy - iconSize / 2f
         icon?.let { drawable ->
             drawable.setBounds(
                 x.roundToInt(),
                 iconTop.roundToInt(),
-                (x + alertIconSizePx).roundToInt(),
-                (iconTop + alertIconSizePx).roundToInt(),
+                (x + iconSize).roundToInt(),
+                (iconTop + iconSize).roundToInt(),
             )
             drawable.draw(canvas)
         }
-        x += alertIconSizePx + gapPx
+        x += iconSize + gapPx
 
-        val label = alertLabelText(level)
+        val label = labelOverride ?: alertLabelText(level)
         val baseline = cy - (alertLabelPaint.ascent() + alertLabelPaint.descent()) / 2f
         canvas.drawText(label, x, baseline, alertLabelPaint)
         x += alertLabelPaint.measureText(label)
@@ -792,34 +1405,131 @@ class FloatingPillView(context: Context) : View(context) {
         val tag = alertTagText()
         if (tag.isNotEmpty()) {
             x += gapPx
-            val tagWidth = alertTagPaint.measureText(tag) + tagPadPx * 2f
-            val tagTop = cy - tagHeightPx / 2f
-            val tagBottom = cy + tagHeightPx / 2f
+            val tagWidth = alertTagPaint.measureText(tag) + tagPad * 2f
+            val tagTop = cy - tagHeight / 2f
+            val tagBottom = cy + tagHeight / 2f
             rect.set(x, tagTop, x + tagWidth, tagBottom)
-            val radius = tagHeightPx / 2f
+            val radius = tagHeight / 2f
             canvas.drawRoundRect(rect, radius, radius, tagBgPaint)
             val tagBaseline = cy - (alertTagPaint.ascent() + alertTagPaint.descent()) / 2f
-            canvas.drawText(tag, x + tagPadPx, tagBaseline, alertTagPaint)
+            canvas.drawText(tag, x + tagPad, tagBaseline, alertTagPaint)
+        }
+    }
+
+    private fun drawHazard(canvas: Canvas) {
+        drawHazardRow(
+            canvas = canvas,
+            startX = paddingLeftPx.toFloat(),
+            cy = contentHeightPx / 2f - dp(1),
+            label = compactHazardLabel(),
+            inlineDistance = true,
+        )
+    }
+
+    private fun drawHazardRow(
+        canvas: Canvas,
+        startX: Float,
+        cy: Float,
+        label: String,
+        inlineDistance: Boolean,
+    ) {
+        var x = startX
+        val slotWidth = hazardSignSlotWidthPx.toFloat()
+        val slotHeight = hazardSignSlotHeightPx.toFloat()
+        hazardSignDrawer.draw(canvas, x, cy - slotHeight / 2f, x + slotWidth, cy + slotHeight / 2f, cameraAlert.hazardType)
+        x += slotWidth + gapPx
+
+        val labelBaseline = cy - (hazardLabelPaint.ascent() + hazardLabelPaint.descent()) / 2f
+        canvas.drawText(label, x, labelBaseline, hazardLabelPaint)
+        x += hazardLabelPaint.measureText(label)
+
+        if (inlineDistance) {
+            val distance = compactHazardDistance()
+            if (distance.isNotEmpty()) {
+                x += hazardDividerGapPx
+                val dividerHalf = hazardDividerHeightPx / 2f
+                rect.set(x, cy - dividerHalf, x + dividerWidthPx, cy + dividerHalf)
+                canvas.drawRect(rect, hazardDividerPaint)
+                x += dividerWidthPx + hazardDividerGapPx
+                val distanceBaseline = cy - (hazardDistancePaint.ascent() + hazardDistancePaint.descent()) / 2f
+                canvas.drawText(distance, x, distanceBaseline, hazardDistancePaint)
+            }
+        }
+    }
+
+    private fun drawCamera(canvas: Canvas) {
+        drawCameraRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f - dp(1))
+    }
+
+    private fun drawCameraRow(canvas: Canvas, startX: Float, cy: Float) {
+        var x = startX
+        val enlarged = isEnlargedActive()
+        val signSize = currentCameraSignSize()
+        val tagHeight = currentTagHeight()
+        val tagPad = currentTagPad()
+
+        val radius = signSize / 2f
+        val cx = x + radius
+        val limitText = cameraAlert.speedLimitKmh?.toString() ?: "\u2014"
+        val ringWidth = dp(if (enlarged) 3f else 2.5f).coerceAtLeast(dp(2))
+        cameraSignRingPaint.strokeWidth = ringWidth.toFloat()
+        canvas.drawCircle(cx, cy, radius, cameraSignFillPaint)
+        canvas.drawCircle(cx, cy, radius - ringWidth / 2f, cameraSignRingPaint)
+        cameraSignTextPaint.textSize = when {
+            limitText.length <= 2 -> sp(if (enlarged) 15f else 13f)
+            else -> sp(if (enlarged) 11.5f else 10.5f)
+        }
+        val signBaseline = cy - (cameraSignTextPaint.ascent() + cameraSignTextPaint.descent()) / 2f
+        canvas.drawText(limitText, cx, signBaseline, cameraSignTextPaint)
+        x += signSize + gapPx
+
+        val speedText = cameraAlert.currentSpeedKmh?.toString() ?: "\u2014"
+        val valueBaseline = cy - (cameraSpeedPaint.ascent() + cameraSpeedPaint.descent()) / 2f
+        canvas.drawText(speedText, x, valueBaseline, cameraSpeedPaint)
+        x += cameraSpeedPaint.measureText(speedText) + dp(2)
+
+        val unitBaseline = cy - (cameraUnitPaint.ascent() + cameraUnitPaint.descent()) / 2f + dp(2)
+        canvas.drawText("км/ч", x, unitBaseline, cameraUnitPaint)
+        x += cameraUnitPaint.measureText("км/ч")
+
+        if (cameraAlert.overspeed && cameraAlert.excessKmh > 0) {
+            val excessText = "+${cameraAlert.excessKmh}"
+            x += gapPx
+            val tagWidth = cameraExcessPaint.measureText(excessText) + tagPad * 2
+            val tagTop = cy - tagHeight / 2f
+            val tagBottom = cy + tagHeight / 2f
+            rect.set(x, tagTop, x + tagWidth, tagBottom)
+            canvas.drawRoundRect(rect, tagHeight / 2f, tagHeight / 2f, tagBgPaint)
+            val tagBaseline = cy - (cameraExcessPaint.ascent() + cameraExcessPaint.descent()) / 2f
+            canvas.drawText(excessText, x + tagPad, tagBaseline, cameraExcessPaint)
         }
     }
 
     private fun drawReadyBanner(canvas: Canvas) {
-        val cy = contentHeightPx / 2f
-        var x = paddingLeftPx.toFloat()
+        drawReadyBannerRow(canvas, paddingLeftPx.toFloat(), contentHeightPx / 2f)
+    }
 
+    private fun drawReadyBannerRow(
+        canvas: Canvas,
+        startX: Float,
+        cy: Float,
+        textOverride: String? = null,
+    ) {
+        var x = startX
+        val iconSize = currentAlertIconSize()
         checkIcon?.let { drawable ->
-            val iconTop = cy - alertIconSizePx / 2f
+            val iconTop = cy - iconSize / 2f
             drawable.setBounds(
                 x.roundToInt(),
                 iconTop.roundToInt(),
-                (x + alertIconSizePx).roundToInt(),
-                (iconTop + alertIconSizePx).roundToInt(),
+                (x + iconSize).roundToInt(),
+                (iconTop + iconSize).roundToInt(),
             )
             drawable.draw(canvas)
         }
-        x += alertIconSizePx + gapPx
+        x += iconSize + gapPx
 
-        val text = bannerText()
+        val text = textOverride ?: bannerText()
         val baseline = cy - (bannerPaint.ascent() + bannerPaint.descent()) / 2f
         canvas.drawText(text, x, baseline, bannerPaint)
     }
@@ -842,8 +1552,10 @@ class FloatingPillView(context: Context) : View(context) {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).roundToInt()
 
     companion object {
-        const val MIN_SCALE = 0.75f
-        const val MAX_SCALE = 1.6f
+        const val MIN_SCALE = FloatingPillSizing.MIN_COMPACT_SCALE
+        const val MAX_SCALE = FloatingPillSizing.MAX_COMPACT_SCALE
+        const val ENLARGED_MIN_SCALE = FloatingPillSizing.MIN_ENLARGED_SCALE
+        const val ENLARGED_MAX_SCALE = FloatingPillSizing.MAX_ENLARGED_SCALE
         private const val PULSE_DURATION_MS = 1100L
         private const val BOUNCE_DURATION_MS = 260L
         private const val COLD_ZONE_C = 45.0
@@ -854,6 +1566,8 @@ class FloatingPillView(context: Context) : View(context) {
         private val COLOR_READY_BG_START = Color.parseColor("#065F46")
         private val COLOR_READY_BG_END = Color.parseColor("#059669")
         private val COLOR_READY_BORDER = Color.parseColor("#6EE7B7")
+        private val COLOR_SIGN_RING = Color.parseColor("#DC2626")
+        private val COLOR_SIGN_TEXT = Color.parseColor("#0F172A")
         private val COLOR_IDLE_DOT = Color.parseColor("#64748B")
         private val COLOR_CRIT_DOT = Color.parseColor("#F43F5E")
         private val COLOR_WARN_DOT = Color.parseColor("#F59E0B")

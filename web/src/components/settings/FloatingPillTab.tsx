@@ -14,6 +14,10 @@ import {
   FLOATING_PILL_CONTENT_MODE_LABELS,
   FLOATING_PILL_CONTENT_MODE_ORDER,
 } from '../../utils/pillContentModes';
+import {
+  FLOATING_PILL_SIZE_MODE_LABELS,
+  FLOATING_PILL_SIZE_MODE_ORDER,
+} from '../../utils/pillSizeModes';
 import './floatingPillTab.css';
 
 const THEME_ORDER: FloatingPillTheme[] = [
@@ -57,6 +61,11 @@ function pillTempColor(
   return light ? '#059669' : '#34D399';
 }
 
+function pillTempBarPct(value: number | null): number {
+  if (value === null) return 0;
+  return Math.min(100, Math.max(4, ((value - 20) / 100) * 100));
+}
+
 interface FloatingPillTabProps {
   settings: DashboardSettings;
   resolvedTheme: 'dark' | 'light';
@@ -98,6 +107,8 @@ export function FloatingPillTab({
   }, []);
 
   const contentMode = settings.floatingPillContentMode;
+  const sizeMode = settings.floatingPillSizeMode;
+  const isEnlarged = sizeMode === 'enlarged';
   const resolvedPillStyle: ResolvedPillStyle =
     settings.floatingPillTheme === 'auto'
       ? resolvedTheme === 'light'
@@ -126,6 +137,8 @@ export function FloatingPillTab({
 
   const coolantText = formatPillTemp(effectiveCoolant);
   const atfText = formatPillTemp(effectiveAtf);
+  const coolantBarPct = pillTempBarPct(effectiveCoolant);
+  const atfBarPct = pillTempBarPct(effectiveAtf);
   const previewAriaLabel =
     contentMode === 'temps'
       ? `Пилюля ОЖ + АКПП: ОЖ ${coolantText}, АКПП ${atfText}`
@@ -445,6 +458,20 @@ export function FloatingPillTab({
         </header>
 
         <div className="sm3-card-body fp-preview-body">
+          {!nativeSupported && (
+            <div
+              className="fp-preview-note fp-preview-note--top"
+              data-testid="pill-permission-info"
+            >
+              <Info className="fp-preview-note-icon" aria-hidden="true" />
+              <div className="fp-perm-copy">
+                <div className="fp-perm-title">Веб-предпросмотр</div>
+                <div className="fp-perm-sub">
+                  Поверх всех окон пилюля работает в Android APK
+                </div>
+              </div>
+            </div>
+          )}
           <div
             className={`fp-preview-stage${previewDay ? ' day-map' : ''}`}
             data-testid="pill-preview-stage"
@@ -462,6 +489,7 @@ export function FloatingPillTab({
               data-testid="pill-tab-preview"
               data-pill-style={resolvedPillStyle}
               data-content-mode={contentMode}
+              data-size-mode={sizeMode}
               role="img"
               aria-label={previewAriaLabel}
             >
@@ -488,7 +516,7 @@ export function FloatingPillTab({
                     </span>
                     <span className="fp-pill-limit">/{limitHours}</span>
                   </span>
-                  {progressTrack}
+                  {sizeMode === 'compact' && progressTrack}
                 </>
               )}
               {contentMode === 'temps' && (
@@ -562,8 +590,46 @@ export function FloatingPillTab({
                       {atfText}
                     </span>
                   </span>
-                  {progressTrack}
+                  {sizeMode === 'compact' && progressTrack}
                 </>
+              )}
+              {isEnlarged && (
+                <div className="fp-large-bars" aria-hidden="true">
+                  {(contentMode === 'hours' || contentMode === 'mix') && (
+                    <span className="fp-large-bar fp-large-bar--resource">
+                      <span
+                        className={`fp-progress-fill fp-progress-fill--${resourceStatus}`}
+                        style={{ width: `${pct.toFixed(1)}%` }}
+                      />
+                    </span>
+                  )}
+                  {(contentMode === 'temps' || contentMode === 'mix') && (
+                    <span className="fp-large-bar-pair">
+                      <span className="fp-large-bar">
+                        <span
+                          className="fp-progress-fill"
+                          style={{
+                            width: `${coolantBarPct.toFixed(1)}%`,
+                            background:
+                              pillTempColor(effectiveCoolant, 'coolant', resolvedPillStyle) ??
+                              'currentColor',
+                          }}
+                        />
+                      </span>
+                      <span className="fp-large-bar">
+                        <span
+                          className="fp-progress-fill"
+                          style={{
+                            width: `${atfBarPct.toFixed(1)}%`,
+                            background:
+                              pillTempColor(effectiveAtf, 'atf', resolvedPillStyle) ??
+                              'currentColor',
+                          }}
+                        />
+                      </span>
+                    </span>
+                  )}
+                </div>
               )}
             </div>
             <span className="fp-preview-caption">
@@ -571,24 +637,32 @@ export function FloatingPillTab({
             </span>
           </div>
 
-          <div className="fp-preview-footer">
-            {!nativeSupported && (
-              <div
-                className="fp-preview-note"
-                data-testid="pill-permission-info"
+          <div
+            className="fp-segmented fp-size-seg"
+            role="group"
+            aria-label="Вид плавающей панели"
+          >
+            {FLOATING_PILL_SIZE_MODE_ORDER.map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`pill-size-${mode}`}
+                className="fp-seg-btn"
+                aria-pressed={sizeMode === mode}
+                onClick={() =>
+                  onUpdateSettings({ floatingPillSizeMode: mode })
+                }
               >
-                <Info className="fp-preview-note-icon" aria-hidden="true" />
-                <div className="fp-perm-copy">
-                  <div className="fp-perm-title">Веб-предпросмотр</div>
-                  <div className="fp-perm-sub">
-                    Поверх всех окон пилюля работает в Android APK
-                  </div>
-                </div>
-              </div>
-            )}
+                {FLOATING_PILL_SIZE_MODE_LABELS[mode]}
+              </button>
+            ))}
+          </div>
+
+          <div className="fp-preview-footer">
             <p className="fp-preview-hint">
-              Перетаскивается пальцем · тап возвращает в приложение · удержание
-              меняет режим · щипок меняет размер
+              {isEnlarged
+                ? 'Щипок двумя пальцами по горизонтали меняет ширину, по вертикали — высоту (не меньше 80%) · перетаскивается пальцем · удержание меняет режим'
+                : 'Перетаскивается пальцем · тап возвращает в приложение · удержание меняет режим · щипок меняет размер'}
             </p>
           </div>
         </div>

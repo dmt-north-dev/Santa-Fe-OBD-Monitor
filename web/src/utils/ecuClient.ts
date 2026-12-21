@@ -210,6 +210,13 @@ export class EcuObdClient {
     return this.accStandby;
   }
 
+  /** Forces the next query to resend ATSH after native background polling touched the header. */
+  public resetHeaderCache(): void {
+    if (this.link?.kind === 'elm') {
+      this.link.elm.resetHeaderCache();
+    }
+  }
+
   private emitState(patch: Partial<EcuConnectionState>): void {
     this.state = { ...this.state, ...patch };
     this.callbacks.onConnectionChange(this.state);

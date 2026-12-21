@@ -7,6 +7,7 @@ interface DashboardCardProps {
   titlePrefix?: ReactNode;
   headerRight?: ReactNode;
   alertLevel?: CardAlertLevel;
+  backdrop?: ReactNode;
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
@@ -19,6 +20,7 @@ export function DashboardCard({
   titlePrefix,
   headerRight,
   alertLevel,
+  backdrop,
   children,
   className = '',
   bodyClassName = '',
@@ -29,6 +31,7 @@ export function DashboardCard({
       data-alert={alertLevel ?? 'none'}
       className={`oem-dashboard-card flex flex-col px-5 py-4 [@media(max-height:640px)]:px-4 [@media(max-height:640px)]:py-3 ${className}`}
     >
+      {backdrop}
       {(title || headerRight || icon) && (
         <header
           className={`relative z-[1] flex items-center justify-between gap-3 ${

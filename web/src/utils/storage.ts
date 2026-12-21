@@ -5,6 +5,7 @@ import type {
   EngineHoursState,
 } from '../types/dashboard';
 import { isValidTelemetryFontId } from './customFonts';
+import { isValidFloatingPillSizeMode } from './pillSizeModes';
 import {
   DEFAULT_ENGINE_HOURS,
   DEFAULT_OIL_LIMIT_HOURS,
@@ -249,8 +250,13 @@ export function loadSettings(
   if (!isValidFloatingPillContentMode(merged.floatingPillContentMode)) {
     merged.floatingPillContentMode = DEFAULT_SETTINGS.floatingPillContentMode;
   }
-  if (typeof merged.floatingPillLongPressCycle !== 'boolean') {
-    merged.floatingPillLongPressCycle = DEFAULT_SETTINGS.floatingPillLongPressCycle;
+  if (!isValidFloatingPillSizeMode(merged.floatingPillSizeMode)) {
+    merged.floatingPillSizeMode = DEFAULT_SETTINGS.floatingPillSizeMode;
+  }
+  if (typeof merged.floatingPillLongPressCycle !== 'boolean') {    merged.floatingPillLongPressCycle = DEFAULT_SETTINGS.floatingPillLongPressCycle;
+  }
+  if (typeof merged.floatingPillHazards !== 'boolean') {
+    merged.floatingPillHazards = DEFAULT_SETTINGS.floatingPillHazards;
   }
   if (typeof merged.floatingPillAlertEscalation !== 'boolean') {
     merged.floatingPillAlertEscalation = DEFAULT_SETTINGS.floatingPillAlertEscalation;

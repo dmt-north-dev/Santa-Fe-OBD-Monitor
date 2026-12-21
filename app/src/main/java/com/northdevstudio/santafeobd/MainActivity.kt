@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -59,6 +61,50 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        ObdSession.onLocationPermissionChanged()
+    }
+
+    private val locationPermissionRequester: () -> Boolean = {
+        if (isDestroyed || isFinishing) {
+            false
+        } else {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    launchLocationPermissionFlow()
+                }
+            }
+            true
+        }
+    }
+
+    private val importCameraDbLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            ObdSession.importCameraDb(uri)
+        }
+    }
+
+    private val cameraDbImporter: () -> Boolean = {
+        if (isDestroyed || isFinishing) {
+            false
+        } else {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    runCatching {
+                        importCameraDbLauncher.launch(
+                            arrayOf("application/json", "text/plain", "*/*"),
+                        )
+                    }
+                }
+            }
+            true
+        }
+    }
 
     private val saveTripFileLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -144,6 +190,8 @@ class MainActivity : ComponentActivity() {
         // so cold-start USB connects can show the Android permission prompt immediately.
         ObdSession.setUiVisible(true)
         ObdSession.tripFileSaver = tripFileSaver
+        ObdSession.locationPermissionRequester = locationPermissionRequester
+        ObdSession.cameraDbImporter = cameraDbImporter
 
         ContextCompat.startForegroundService(
             this,
@@ -185,6 +233,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         configureImmersiveMode()
         ObdSession.setUiVisible(true)
+        ObdSession.onLocationPermissionChanged()
     }
 
     override fun onPause() {
@@ -208,6 +257,12 @@ class MainActivity : ComponentActivity() {
         }
         if (ObdSession.tripFileSaver === tripFileSaver) {
             ObdSession.tripFileSaver = null
+        }
+        if (ObdSession.locationPermissionRequester === locationPermissionRequester) {
+            ObdSession.locationPermissionRequester = null
+        }
+        if (ObdSession.cameraDbImporter === cameraDbImporter) {
+            ObdSession.cameraDbImporter = null
         }
         pendingTripSave = null
         runCatching { unregisterReceiver(screenOnReceiver) }
@@ -265,6 +320,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun launchLocationPermissionFlow() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasFine) {
+            ObdSession.onLocationPermissionChanged()
+            return
+        }
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val alreadyRequested = prefs.getBoolean(KEY_LOCATION_REQUESTED, false)
+        val canShowRationale =
+            shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (alreadyRequested && !canShowRationale) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
+            return
+        }
+        prefs.edit().putBoolean(KEY_LOCATION_REQUESTED, true).apply()
+        locationPermissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ),
+        )
+    }
+
     private fun requestNotificationPermissionOnce() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (
@@ -291,5 +380,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_TAB = "com.northdevstudio.santafeobd.EXTRA_OPEN_TAB"
         private const val PREFS_NAME = "santafe_obd_prefs"
         private const val KEY_NOTIFICATION_REQUESTED = "notification_permission_requested"
+        private const val KEY_LOCATION_REQUESTED = "location_permission_requested"
     }
 }

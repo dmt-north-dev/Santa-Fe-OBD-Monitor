@@ -1,6 +1,7 @@
 import { getNativeBridgeApi } from '../data/transport/NativeBridgeTransport';
 import type {
   FloatingPillContentMode,
+  FloatingPillSizeMode,
   FloatingPillTheme,
   FloatingPillVisibility,
 } from '../types/dashboard';
@@ -12,7 +13,9 @@ export type AlertChimeSeverity = 'warn' | 'crit' | 'ready';
 export interface FloatingPillPayload {
   enabled: boolean;
   visibility: FloatingPillVisibility;
+  hazardsEnabled: boolean;
   contentMode: FloatingPillContentMode;
+  sizeMode: FloatingPillSizeMode;
   theme: FloatingPillTheme;
   resolvedAppTheme: 'dark' | 'light';
   accentHex: string;
@@ -101,21 +104,27 @@ interface ChimeSegment {
   freqHz: number;
   startSec: number;
   durationSec: number;
-  peak: number;
 }
 
+const CHIME_MASTER_GAIN = 0.9;
+const CHIME_FADE_IN_SEC = 0.008;
+const CHIME_FUNDAMENTAL_MIX = 0.78;
+const CHIME_HARMONIC_MIX = 0.22;
+const CHIME_SUSTAIN_RATIO = 0.5;
+const CHIME_RELEASE_DECAY = 1.7;
+
 const WARN_SEGMENTS: readonly ChimeSegment[] = [
-  { freqHz: 659.25, startSec: 0, durationSec: 0.26, peak: 0.17 },
+  { freqHz: 659.25, startSec: 0, durationSec: 0.26 },
 ];
 
 const CRIT_SEGMENTS: readonly ChimeSegment[] = [
-  { freqHz: 880, startSec: 0, durationSec: 0.18, peak: 0.18 },
-  { freqHz: 1046.5, startSec: 0.19, durationSec: 0.26, peak: 0.22 },
+  { freqHz: 880, startSec: 0, durationSec: 0.18 },
+  { freqHz: 1046.5, startSec: 0.19, durationSec: 0.26 },
 ];
 
 const READY_SEGMENTS: readonly ChimeSegment[] = [
-  { freqHz: 523.25, startSec: 0, durationSec: 0.12, peak: 0.14 },
-  { freqHz: 783.99, startSec: 0.15, durationSec: 0.24, peak: 0.16 },
+  { freqHz: 523.25, startSec: 0, durationSec: 0.12 },
+  { freqHz: 783.99, startSec: 0.15, durationSec: 0.24 },
 ];
 
 let fallbackAudioContext: AudioContext | null = null;
@@ -144,23 +153,33 @@ function playFallbackChime(kind: AlertChimeSeverity): void {
   }
   const segments =
     kind === 'crit' ? CRIT_SEGMENTS : kind === 'ready' ? READY_SEGMENTS : WARN_SEGMENTS;
-  const fundamentalMix = kind === 'ready' ? 0.84 : 0.82;
-  const harmonicMix = kind === 'ready' ? 0.16 : 0.18;
+  const master = ctx.createGain();
+  master.gain.value = CHIME_MASTER_GAIN;
+  master.connect(ctx.destination);
   const baseTime = ctx.currentTime + 0.01;
   for (const segment of segments) {
     const start = baseTime + segment.startSec;
     const end = start + segment.durationSec;
+    const attackEnd = start + Math.min(CHIME_FADE_IN_SEC, segment.durationSec);
+    const sustainEnd = start + segment.durationSec * CHIME_SUSTAIN_RATIO;
     const envelope = ctx.createGain();
-    envelope.gain.setValueAtTime(0.0001, start);
-    envelope.gain.linearRampToValueAtTime(segment.peak, start + 0.016);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, end);
-    envelope.connect(ctx.destination);
+    envelope.gain.setValueAtTime(0, start);
+    envelope.gain.linearRampToValueAtTime(1, attackEnd);
+    if (sustainEnd > attackEnd) {
+      envelope.gain.setValueAtTime(1, sustainEnd);
+    }
+    envelope.gain.exponentialRampToValueAtTime(
+      Math.exp(-CHIME_RELEASE_DECAY),
+      end,
+    );
+    envelope.gain.setValueAtTime(0, end);
+    envelope.connect(master);
 
     const fundamental = ctx.createOscillator();
     fundamental.type = 'sine';
     fundamental.frequency.setValueAtTime(segment.freqHz, start);
     const fundamentalGain = ctx.createGain();
-    fundamentalGain.gain.setValueAtTime(fundamentalMix, start);
+    fundamentalGain.gain.value = CHIME_FUNDAMENTAL_MIX;
     fundamental.connect(fundamentalGain);
     fundamentalGain.connect(envelope);
 
@@ -168,7 +187,7 @@ function playFallbackChime(kind: AlertChimeSeverity): void {
     harmonic.type = 'sine';
     harmonic.frequency.setValueAtTime(segment.freqHz * 2, start);
     const harmonicGain = ctx.createGain();
-    harmonicGain.gain.setValueAtTime(harmonicMix, start);
+    harmonicGain.gain.value = CHIME_HARMONIC_MIX;
     harmonic.connect(harmonicGain);
     harmonicGain.connect(envelope);
 

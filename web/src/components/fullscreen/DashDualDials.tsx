@@ -39,6 +39,15 @@ import {
   type SpringState,
 } from '../../utils/dualDialsPhysics';
 import type { LiveTelemetryStore } from '../../utils/liveTelemetryStore';
+import type { CameraAlertLevel } from '../../utils/cameraBridge';
+import {
+  createInitialOverspeedMotionOutput,
+  createOverspeedMotionState,
+  isOverspeedMotionActive,
+  isReducedOverspeedSettled,
+  stepOverspeedMotion,
+  type OverspeedMotionOutput,
+} from '../../utils/overspeedMotion';
 import {
   computeFullscreenMetrics,
   describeSvgArc,
@@ -61,8 +70,10 @@ import {
   buildDialLabelAtlasKey,
   computeDialCanvasMetrics,
   createLiveScaleLighting,
+  createOverspeedGradients,
   createScaleHysteresisState,
   evaluateScaleLighting,
+  mixCssColors,
   renderDynamicDialCanvas,
   renderStaticDialCanvas,
   syncCanvasBackingSize,
@@ -70,6 +81,7 @@ import {
   type DialLabelAtlas,
   type DialLabelAtlasColors,
   type LiveScaleLighting,
+  type OverspeedGradientCache,
   type ScaleHysteresisState,
   type SharedGlareSprite,
 } from './dualDialCanvasRenderer';
@@ -81,6 +93,13 @@ interface DashDualDialsProps {
   settings: DashboardSettings;
   resolvedTheme: 'dark' | 'light';
   ceremonyReady?: boolean;
+  cameraLevel?: CameraAlertLevel;
+  cameraExcessKmh?: number;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 }
 
 const SELECTORS: GearSelector[] = ['P', 'R', 'N', 'D'];
@@ -1245,6 +1264,8 @@ function telemetryUiStructureKey(telemetry: TelemetryData): string {
 function areViewPropsEqual(prev: DashDualDialsViewProps, next: DashDualDialsViewProps): boolean {
   if (prev.resolvedTheme !== next.resolvedTheme) return false;
   if (prev.ceremonyReady !== next.ceremonyReady) return false;
+  if ((prev.cameraLevel ?? 'none') !== (next.cameraLevel ?? 'none')) return false;
+  // cameraExcessKmh updates at up to 5 Hz; wrapper api.sync pushes it into renderStateRef without re-rendering the dial tree.
   if (prev.liveTelemetryStore !== next.liveTelemetryStore) return false;
   if (prev.engineHours.limitHours !== next.engineHours.limitHours) return false;
   const prevSettings = prev.settings;
@@ -1279,8 +1300,11 @@ const DashDualDialsView = memo(function DashDualDialsView({
   settings,
   resolvedTheme,
   ceremonyReady = true,
+  cameraLevel = 'none',
+  cameraExcessKmh = 0,
   api,
 }: DashDualDialsViewProps) {
+  const cameraOverspeed = cameraLevel === 'overspeed';
   const uid = useId().replace(/:/g, '');
   const isDark = resolvedTheme === 'dark';
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
@@ -1346,6 +1370,8 @@ const DashDualDialsView = memo(function DashDualDialsView({
     settings,
     resolvedTheme,
     ceremonyReady,
+    cameraLevel,
+    cameraExcessKmh,
   });
   latestPropsRef.current = {
     telemetry,
@@ -1354,11 +1380,18 @@ const DashDualDialsView = memo(function DashDualDialsView({
     settings,
     resolvedTheme,
     ceremonyReady,
+    cameraLevel,
+    cameraExcessKmh,
   };
 
   const ceremonyStartRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
+  const overspeedMotionRef = useRef(createOverspeedMotionState());
+  const overspeedOutputRef = useRef<OverspeedMotionOutput>(
+    createInitialOverspeedMotionOutput(),
+  );
+  const overspeedGradientsRef = useRef<OverspeedGradientCache | null>(null);
 
   const renderStateRef = useRef({
     isDark,
@@ -1369,6 +1402,8 @@ const DashDualDialsView = memo(function DashDualDialsView({
     loadTone: metrics.loadTone,
     selector: telemetry.selector,
     hasLoadData,
+    cameraLevel,
+    cameraExcessKmh,
   });
   renderStateRef.current = {
     isDark,
@@ -1379,6 +1414,8 @@ const DashDualDialsView = memo(function DashDualDialsView({
     loadTone: metrics.loadTone,
     selector: telemetry.selector,
     hasLoadData,
+    cameraLevel,
+    cameraExcessKmh,
   };
 
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -1427,7 +1464,11 @@ const DashDualDialsView = memo(function DashDualDialsView({
   const rpmAtlasRef = useRef<DialLabelAtlas | null>(null);
   const glareSpriteRef = useRef<SharedGlareSprite | null>(null);
   const forceAtlasRebakeRef = useRef(false);
-  const dialTextPaletteRef = useRef({ textMutedCss: '#647287' });
+  const dialTextPaletteRef = useRef({
+    textPrimaryCss: '#e6edf5',
+    textSecondaryCss: '#7e8b9f',
+    textMutedCss: '#647287',
+  });
   const speedHystRef = useRef<ScaleHysteresisState>(createScaleHysteresisState());
   const rpmHystRef = useRef<ScaleHysteresisState>(createScaleHysteresisState());
   const speedLightingRef = useRef<LiveScaleLighting>(createLiveScaleLighting());
@@ -1524,7 +1565,11 @@ const DashDualDialsView = memo(function DashDualDialsView({
       rubyBase: rgbToCss(accentPalette.rubyBase),
       rubyHot: rgbToCss(accentPalette.rubyHot),
     };
-    dialTextPaletteRef.current = { textMutedCss: textMutedColor };
+    dialTextPaletteRef.current = {
+      textPrimaryCss: textPrimaryColor,
+      textSecondaryCss: textSecondaryColor,
+      textMutedCss: textMutedColor,
+    };
 
     const speedMetrics = applyStageGeometry(
       'speed',
@@ -1627,6 +1672,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
     const rpmAngle = DUAL_DIAL_START_DEG + displayRpmRatio * DUAL_DIAL_SWEEP_DEG;
     const quantizedSpeedRatio = clamp01(displaySpeedRatio);
     const quantizedRpmRatio = clamp01(displayRpmRatio);
+    const overspeed = overspeedOutputRef.current;
 
     return {
       loadPct,
@@ -1642,6 +1688,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
       rpmPointerIsRuby,
       speedAngle,
       rpmAngle,
+      overspeed,
     };
   };
 
@@ -1704,6 +1751,28 @@ const DashDualDialsView = memo(function DashDualDialsView({
     setLiveAttr(section, 'data-ceremony', cer.isComplete ? 'ready' : 'running');
     setLiveAttr(section, 'data-mood', mood.sportBlend > 0.35 ? 'sport' : 'cruise');
     setLiveAttr(section, 'data-shift-light', mood.isShiftPulseActive ? 'active' : 'idle');
+    setLiveAttr(
+      section,
+      'data-camera-overspeed',
+      rs.cameraLevel === 'overspeed' ? 'active' : 'inactive',
+    );
+
+    const whiteBlend = isDarkNow ? 0 : clamp01(frame.overspeed.whiteBlend);
+    const textPalette = dialTextPaletteRef.current;
+    setLiveStyle(
+      speedValueRef.current,
+      'color',
+      whiteBlend <= 0.001
+        ? 'var(--text-primary)'
+        : mixCssColors(textPalette.textPrimaryCss, '#FFFFFF', whiteBlend),
+    );
+    setLiveStyle(
+      speedUnitRef.current,
+      'color',
+      whiteBlend <= 0.001
+        ? 'var(--text-secondary)'
+        : mixCssColors(textPalette.textSecondaryCss, '#FFF1F2', whiteBlend),
+    );
 
     // Clear wrapper transforms to `none` after Welcome Ceremony so Mali-G52 does not pin extra GPU layers
     if (cer.isComplete) {
@@ -1763,14 +1832,25 @@ const DashDualDialsView = memo(function DashDualDialsView({
     evaluateScaleLighting('speed', frame.speedAngle, speedHystRef.current, speedLighting);
     evaluateScaleLighting('rpm', frame.rpmAngle, rpmHystRef.current, rpmLighting);
     const textMutedCss = dialTextPaletteRef.current.textMutedCss;
+    const os = frame.overspeed;
 
     const speedDynCtx = speedDynamicCanvasRef.current?.getContext('2d');
     if (speedDynCtx) {
+      const speedRenderScale = dialMetricsRef.current.speed.renderScale;
+      const gradientKey = `${isDarkNow ? 'd' : 'l'}|${speedRenderScale.toFixed(4)}`;
+      if (overspeedGradientsRef.current?.key !== gradientKey) {
+        overspeedGradientsRef.current = createOverspeedGradients(
+          speedDynCtx,
+          isDarkNow,
+          speedRenderScale,
+        );
+      }
+      const gradients = overspeedGradientsRef.current;
       renderDynamicDialCanvas(speedDynCtx, {
         kind: 'speed',
         isDark: isDarkNow,
         glowEnabled: glowNow,
-        renderScale: dialMetricsRef.current.speed.renderScale,
+        renderScale: speedRenderScale,
         ratio: frame.quantizedSpeedRatio,
         angleDeg: frame.speedAngle,
         wake,
@@ -1788,6 +1868,19 @@ const DashDualDialsView = memo(function DashDualDialsView({
         lighting: speedLighting,
         atlas: speedAtlasRef.current,
         glare: glareSpriteRef.current,
+        overspeed: {
+          m: os.m,
+          waveIntensity: os.waveIntensity,
+          rRipple: os.rRipple,
+          coreRimAlpha: os.coreRimAlpha,
+          coreDeepAlpha: os.coreDeepAlpha,
+          coreRingAlpha: os.coreRingAlpha,
+          needleRedMix: os.needleRedMix,
+          blueDim: os.blueDim,
+          tachoBlueDim: os.tachoBlueDim,
+          pourPocketGrad: gradients?.pourPocket ?? null,
+          pourRimGrad: gradients?.pourRim ?? null,
+        },
       });
     }
 
@@ -1815,6 +1908,19 @@ const DashDualDialsView = memo(function DashDualDialsView({
         lighting: rpmLighting,
         atlas: rpmAtlasRef.current,
         glare: glareSpriteRef.current,
+        overspeed: {
+          m: os.m,
+          waveIntensity: 0,
+          rRipple: os.rRipple,
+          coreRimAlpha: 0,
+          coreDeepAlpha: 0,
+          coreRingAlpha: 0,
+          needleRedMix: 0,
+          blueDim: 1,
+          tachoBlueDim: os.tachoBlueDim,
+          pourPocketGrad: null,
+          pourRimGrad: null,
+        },
       });
     }
   };
@@ -1945,12 +2051,30 @@ const DashDualDialsView = memo(function DashDualDialsView({
       };
 
       const ceremonyDone = elapsedMs >= WELCOME_CEREMONY_DURATION_MS;
-      const allSettled =
-        ceremonyDone && sRes.settled && rRes.settled && lRes.settled;
+      const dialsSettled = ceremonyDone && sRes.settled && rRes.settled && lRes.settled;
+      const cameraLevel = renderStateRef.current.cameraLevel;
+      const cameraExcessKmh = renderStateRef.current.cameraExcessKmh;
+      const overspeedActive = cameraLevel === 'overspeed';
+      const reducedMotion = prefersReducedMotion();
+      const overspeedMotion = stepOverspeedMotion(overspeedMotionRef.current, {
+        dtSec,
+        level: cameraLevel,
+        excessKmh: cameraExcessKmh,
+        reducedMotion,
+      });
+      overspeedOutputRef.current = overspeedMotion;
+      const overspeedNeedsFrames = overspeedActive
+        ? !reducedMotion ||
+          !isReducedOverspeedSettled(
+            overspeedMotionRef.current,
+            cameraExcessKmh,
+            cameraLevel,
+          )
+        : isOverspeedMotionActive(overspeedMotion);
 
       applyFrame(computeFrame(elapsedMs));
 
-      if (!allSettled) {
+      if (!dialsSettled || overspeedNeedsFrames) {
         rafIdRef.current = window.requestAnimationFrame(tick);
       } else {
         rafIdRef.current = null;
@@ -1988,7 +2112,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
   // Wake the persistent spring loop only when live gauge targets update (not on 1s engine-hours tick)
   useEffect(() => {
     startLoopRef.current();
-  }, [metrics.speedRatio, metrics.rpmRatio, metrics.loadPct]);
+  }, [metrics.speedRatio, metrics.rpmRatio, metrics.loadPct, cameraLevel, cameraExcessKmh]);
 
   const syncLive = (next: DashDualDialsProps) => {
     const nextMetrics = computeFullscreenMetrics(
@@ -2041,6 +2165,14 @@ const DashDualDialsView = memo(function DashDualDialsView({
       nextRpmTarget !== prevTargets.rpmRatio ||
       nextLoadTarget !== prevTargets.loadPct;
 
+    const nextCameraLevel: CameraAlertLevel = next.cameraLevel ?? 'none';
+    const nextExcessRaw = next.cameraExcessKmh ?? 0;
+    const nextCameraExcessKmh = Number.isFinite(nextExcessRaw)
+      ? Math.max(0, nextExcessRaw)
+      : 0;
+    const prevCameraLevel = renderStateRef.current.cameraLevel;
+    const prevCameraExcessKmh = renderStateRef.current.cameraExcessKmh;
+    latestPropsRef.current = next;
     targetsRef.current = {
       speedRatio: nextSpeedTarget,
       rpmRatio: nextRpmTarget,
@@ -2055,6 +2187,8 @@ const DashDualDialsView = memo(function DashDualDialsView({
       loadTone: nextMetrics.loadTone,
       selector: next.telemetry.selector,
       hasLoadData: nextHasLoad,
+      cameraLevel: nextCameraLevel,
+      cameraExcessKmh: nextCameraExcessKmh,
     };
 
     setLiveText(speedValueRef.current, String(nextMetrics.speedKmh));
@@ -2125,7 +2259,14 @@ const DashDualDialsView = memo(function DashDualDialsView({
     if (Number.isFinite(next.telemetry.atfTempC)) {
       atfHandleRef.current?.setTarget(next.telemetry.atfTempC, nextMetrics.atfTempC);
     }
-    if (targetsChanged || !settled.speed || !settled.rpm || !settled.load) {
+    if (
+      targetsChanged ||
+      !settled.speed ||
+      !settled.rpm ||
+      !settled.load ||
+      nextCameraLevel !== prevCameraLevel ||
+      nextCameraExcessKmh !== prevCameraExcessKmh
+    ) {
       startLoopRef.current();
     }
   };
@@ -2183,18 +2324,28 @@ const DashDualDialsView = memo(function DashDualDialsView({
       data-ceremony={skipCeremonyRef.current ? 'ready' : 'running'}
       data-mood="cruise"
       data-shift-light="idle"
+      data-camera-overspeed={cameraOverspeed ? 'active' : 'inactive'}
       aria-label="Дашборд Вариант 3: Два Колодца Hyundai / Genesis"
-      className="relative grid h-full w-full grid-cols-1 items-center gap-2 overflow-hidden px-4 py-2 select-none md:grid-cols-[1fr_196px_1fr] md:gap-0 md:px-0 md:py-3 [@media(max-height:640px)]:py-1.5"
+      className="relative grid h-full w-full grid-cols-1 items-center gap-2 overflow-hidden px-4 py-2 select-none md:grid-cols-[minmax(0,1fr)_196px_minmax(0,1fr)] md:gap-0 md:px-0 md:py-3 [@media(max-height:640px)]:py-1.5"
       style={{
         background: isDark
           ? 'radial-gradient(ellipse 85% 92% at 50% 48%, #0c111a 0%, #070a10 64%, #04060a 100%)'
           : 'radial-gradient(ellipse 90% 90% at 50% 48%, #eef3f8 0%, #e4ebf2 68%, #dae2ec 100%)',
       }}
     >
+      <span
+        className="sr-only"
+        role="status"
+        aria-live="assertive"
+        data-testid="camera-overspeed-announcer"
+      >
+        {cameraOverspeed ? 'Превышение скорости в зоне камеры' : ''}
+      </span>
+
       {/* LEFT CIRCULAR DIAL: SPEED + COOLANT OUTER ARC */}
       <div
         ref={speedWrapRef}
-        className="relative z-10 flex h-full min-h-0 items-center justify-center"
+        className="relative z-10 flex h-full min-h-0 min-w-0 items-center justify-center"
         style={
           skipCeremonyRef.current
             ? { opacity: 1, transform: 'none' }
@@ -2205,7 +2356,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
           ref={speedDialBoxRef}
           role="img"
           aria-label={`Спидометр ${metrics.speedKmh} км/ч, температура ОЖ ${hasCoolantData ? `${metrics.coolantTempC} °C` : 'нет данных'}`}
-          className="relative flex h-full max-h-[680px] w-full max-w-[680px] items-center justify-center"
+          className="relative flex h-full max-h-[680px] w-full max-w-[680px] min-w-0 items-center justify-center"
         >
           <div
             ref={speedStageRef}
@@ -2923,7 +3074,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
       {/* RIGHT CIRCULAR DIAL: RPM + ATF OUTER ARC */}
       <div
         ref={rpmWrapRef}
-        className="relative z-10 flex h-full min-h-0 items-center justify-center"
+        className="relative z-10 flex h-full min-h-0 min-w-0 items-center justify-center"
         style={
           skipCeremonyRef.current
             ? { opacity: 1, transform: 'none' }
@@ -2934,7 +3085,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
           ref={rpmDialBoxRef}
           role="img"
           aria-label={`Тахометр ${metrics.rpm} об/мин, температура АКПП ${hasAtfData ? `${metrics.atfTempC} °C` : 'нет данных'}`}
-          className="relative flex h-full max-h-[680px] w-full max-w-[680px] items-center justify-center"
+          className="relative flex h-full max-h-[680px] w-full max-w-[680px] min-w-0 items-center justify-center"
         >
           <div
             ref={rpmStageRef}

@@ -1,5 +1,6 @@
 package com.northdevstudio.santafeobd
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.net.Uri
@@ -15,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -37,8 +40,14 @@ class FloatingPillService : Service() {
     private var longPressTriggered = false
     private var pinching = false
     private var pinchGestureActive = false
+    private var pinchEnlarged = false
     private var pinchStartSpan = 1f
+    private var pinchStartSpanX = 1f
+    private var pinchStartSpanY = 1f
     private var pinchStartScale = 1f
+    private var pinchStartScaleX = 1f
+    private var pinchStartScaleY = 1f
+    private var lastAppliedOverlayKey = ""
     private var scaleAnchorPending = false
     private var lastLayoutWidth = 0
     private var lastLayoutHeight = 0
@@ -49,22 +58,30 @@ class FloatingPillService : Service() {
     private val dragThresholdPx by lazy { dp(10).toFloat() }
     private val touchHandler = Handler(Looper.getMainLooper())
     private val longPressRunnable = Runnable { handleLongPress() }
+    private var appliedFgsType: Int = -1
 
     private val stateListener: () -> Unit = { applyState() }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startInForeground()
+        startInForeground(force = true)
         restorePersistedPayload()
         FloatingPillState.listener = stateListener
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground()
+        startInForeground(force = true)
         val payload = FloatingPillState.current
-        val keepAlive = hasOverlayPermission(this) &&
-            (payload.enabled || payload.alertEscalationEnabled || payload.infoBannerText.isNotBlank())
+        val keepAlive = FloatingPillFgsPolicy.shouldKeepServiceAlive(
+            hasOverlayPermission = hasOverlayPermission(this),
+            pillEnabled = payload.enabled,
+            alertEscalationEnabled = payload.alertEscalationEnabled,
+            infoBannerNotBlank = payload.infoBannerText.isNotBlank(),
+            hasLocationPermission = hasLocationPermission(this),
+            cameraLocationActive = FloatingPillState.cameraLocationActive,
+            cameraAlertActive = FloatingPillState.effectiveCameraAlert.active,
+        )
         if (!keepAlive) {
             removeOverlay()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -81,6 +98,8 @@ class FloatingPillService : Service() {
         if (FloatingPillState.listener === stateListener) {
             FloatingPillState.listener = null
         }
+        appliedFgsType = -1
+        FloatingPillState.setCameraAlert(FloatingPillCameraAlert.INACTIVE)
         removeOverlay()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -89,17 +108,27 @@ class FloatingPillService : Service() {
     private fun applyState() {
         val payload = FloatingPillState.current
         val permitted = hasOverlayPermission(this)
-        val keepAlive = permitted &&
-            (payload.enabled || payload.alertEscalationEnabled || payload.infoBannerText.isNotBlank())
+        val locationPermitted = hasLocationPermission(this)
+        val keepAlive = FloatingPillFgsPolicy.shouldKeepServiceAlive(
+            hasOverlayPermission = permitted,
+            pillEnabled = payload.enabled,
+            alertEscalationEnabled = payload.alertEscalationEnabled,
+            infoBannerNotBlank = payload.infoBannerText.isNotBlank(),
+            hasLocationPermission = locationPermitted,
+            cameraLocationActive = FloatingPillState.cameraLocationActive,
+            cameraAlertActive = FloatingPillState.effectiveCameraAlert.active,
+        )
         if (!keepAlive) {
             removeOverlay()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
-        val alertActive = permitted && hasAlert(payload)
+        startInForeground(force = false)
+        val cameraAlert = FloatingPillState.effectiveCameraAlert
+        val alertActive = permitted && (hasAlert(payload) || cameraAlert.active)
         val bannerActive = permitted && payload.infoBannerText.isNotBlank()
-        val regularVisible = payload.enabled &&
+        val regularVisible = permitted && payload.enabled &&
             (payload.visibility == "always" || !FloatingPillState.isAppInForeground)
         val shouldShow = alertActive || bannerActive || regularVisible
         if (!shouldShow) {
@@ -107,21 +136,49 @@ class FloatingPillService : Service() {
             return
         }
         val view = ensureOverlayView() ?: return
+        val overlayKey = overlayLayoutKey(payload, cameraAlert)
+        val layoutChanged = lastAppliedOverlayKey.isNotEmpty() && lastAppliedOverlayKey != overlayKey
+        lastAppliedOverlayKey = overlayKey
+        view.updateCameraAlert(cameraAlert)
         view.updatePayload(payload)
         view.setVisiblePill(true)
         if (!overlayAttached) {
             attachOverlay(view)
+        } else if (layoutChanged) {
+            view.post { clampAndPersist(false) }
         }
     }
+
+    private fun overlayLayoutKey(
+        payload: FloatingPillPayload,
+        cameraAlert: FloatingPillCameraAlert,
+    ): String = listOf(
+        payload.sizeMode,
+        payload.contentMode,
+        payload.alertLevel,
+        hasAlert(payload),
+        payload.infoBannerText.isNotBlank(),
+        cameraAlert.active,
+        cameraAlert.overspeed,
+        cameraAlert.speedLimitKmh,
+        cameraAlert.currentSpeedKmh,
+        cameraAlert.excessKmh,
+        cameraAlert.distanceM,
+        cameraAlert.zoneDistanceM,
+        cameraAlert.isPassed,
+        cameraAlert.hazardType,
+        cameraAlert.hazardLabel,
+    ).joinToString("|")
 
     private fun ensureOverlayView(): FloatingPillView? {
         overlayView?.let { return it }
         if (!hasOverlayPermission(this)) return null
         return runCatching {
             FloatingPillView(this).also { view ->
-                val savedScale = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getFloat(KEY_SCALE, 1f)
-                view.setUserScale(savedScale)
+                val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                view.setUserScale(prefs.getFloat(KEY_SCALE, 1f))
+                view.setUserScaleX(prefs.getFloat(KEY_SCALE_X, 1f))
+                view.setUserScaleY(prefs.getFloat(KEY_SCALE_Y, 1f))
                 view.setOnTouchListener { v, event -> handleTouch(v, event) }
                 overlayView = view
             }
@@ -197,8 +254,14 @@ class FloatingPillService : Service() {
                 dragging = false
                 pinching = true
                 pinchGestureActive = true
+                val pill = view as? FloatingPillView
+                pinchEnlarged = pill?.isEnlargedLayoutActive == true
                 pinchStartSpan = pointerSpan(event).coerceAtLeast(1f)
-                pinchStartScale = (view as? FloatingPillView)?.scaleFactor ?: 1f
+                pinchStartSpanX = abs(event.getX(0) - event.getX(1))
+                pinchStartSpanY = abs(event.getY(0) - event.getY(1))
+                pinchStartScale = pill?.scaleFactor ?: 1f
+                pinchStartScaleX = pill?.enlargedScaleX ?: 1f
+                pinchStartScaleY = pill?.enlargedScaleY ?: 1f
                 lastLayoutWidth = view.width
                 lastLayoutHeight = view.height
                 return true
@@ -206,9 +269,28 @@ class FloatingPillService : Service() {
             MotionEvent.ACTION_MOVE -> {
                 if (pinching && event.pointerCount >= 2) {
                     val pill = view as? FloatingPillView ?: return true
-                    val target = (pinchStartScale * pointerSpan(event) / pinchStartSpan)
-                        .coerceIn(FloatingPillView.MIN_SCALE, FloatingPillView.MAX_SCALE)
-                    applyPillScale(pill, target)
+                    if (pinchEnlarged && pill.isEnlargedLayoutActive) {
+                        val minSpanPx = dp(FloatingPillSizing.MIN_PINCH_AXIS_SPAN_DP).toFloat()
+                        val spanX = abs(event.getX(0) - event.getX(1))
+                        val spanY = abs(event.getY(0) - event.getY(1))
+                        val targetX = FloatingPillSizing.pinchAxisScale(
+                            pinchStartScaleX,
+                            pinchStartSpanX,
+                            spanX,
+                            minSpanPx,
+                        )
+                        val targetY = FloatingPillSizing.pinchAxisScale(
+                            pinchStartScaleY,
+                            pinchStartSpanY,
+                            spanY,
+                            minSpanPx,
+                        )
+                        applyPillScaleEnlarged(pill, targetX, targetY)
+                    } else {
+                        val target = (pinchStartScale * pointerSpan(event) / pinchStartSpan)
+                            .coerceIn(FloatingPillSizing.MIN_COMPACT_SCALE, FloatingPillSizing.MAX_COMPACT_SCALE)
+                        applyPillScale(pill, target)
+                    }
                     return true
                 }
                 if (pinchGestureActive) {
@@ -254,7 +336,7 @@ class FloatingPillService : Service() {
                 }
                 if (wasPinchGesture) {
                     (view as? FloatingPillView)?.let { pill ->
-                        persistScale(pill.scaleFactor)
+                        persistScales(pill)
                     }
                     view.post { clampAndPersist(true) }
                     return true
@@ -280,6 +362,23 @@ class FloatingPillService : Service() {
     private fun applyPillScale(view: FloatingPillView, targetScale: Float) {
         if (abs(targetScale - view.scaleFactor) < 0.001f) return
         view.setUserScale(targetScale)
+        scheduleScaleAnchor(view)
+    }
+
+    private fun applyPillScaleEnlarged(view: FloatingPillView, targetX: Float, targetY: Float) {
+        val clampedX = FloatingPillSizing.clampEnlargedScale(targetX)
+        val clampedY = FloatingPillSizing.clampEnlargedScale(targetY)
+        if (abs(clampedX - view.enlargedScaleX) < 0.001f &&
+            abs(clampedY - view.enlargedScaleY) < 0.001f
+        ) {
+            return
+        }
+        view.setUserScaleX(clampedX)
+        view.setUserScaleY(clampedY)
+        scheduleScaleAnchor(view)
+    }
+
+    private fun scheduleScaleAnchor(view: FloatingPillView) {
         if (scaleAnchorPending) return
         scaleAnchorPending = true
         view.post {
@@ -346,11 +445,13 @@ class FloatingPillService : Service() {
         }
     }
 
-    private fun persistScale(scale: Float) {
+    private fun persistScales(view: FloatingPillView) {
         runCatching {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit()
-                .putFloat(KEY_SCALE, scale)
+                .putFloat(KEY_SCALE, view.scaleFactor)
+                .putFloat(KEY_SCALE_X, view.enlargedScaleX)
+                .putFloat(KEY_SCALE_Y, view.enlargedScaleY)
                 .apply()
         }
     }
@@ -360,8 +461,10 @@ class FloatingPillService : Service() {
         longPressTriggered = false
         dragging = false
         pinching = false
+        pinchEnlarged = false
         pinchGestureActive = false
         scaleAnchorPending = false
+        lastAppliedOverlayKey = ""
         lastLayoutWidth = 0
         lastLayoutHeight = 0
         val view = overlayView
@@ -406,18 +509,46 @@ class FloatingPillService : Service() {
         }
     }
 
-    private fun startInForeground() {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(),
-            type,
+    private fun startInForeground(force: Boolean) {
+        val locationPermitted = hasLocationPermission(this)
+        val wantsLocation = locationPermitted && FloatingPillState.cameraLocationActive
+        val targetType = FloatingPillFgsPolicy.resolveForegroundServiceType(
+            sdkInt = Build.VERSION.SDK_INT,
+            hasLocationPermission = locationPermitted,
+            cameraLocationActive = FloatingPillState.cameraLocationActive,
         )
+        if (!force && targetType == appliedFgsType) {
+            return
+        }
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(locationActive = wantsLocation),
+                targetType,
+            )
+            appliedFgsType = targetType
+        } catch (error: RuntimeException) {
+            // Android 14+ may reject upgrading to location FGS while app is not in an eligible state.
+            // Fall back safely to base specialUse/none so the overlay service never crashes.
+            if (wantsLocation) {
+                Log.w(TAG, "Unable to attach location FGS type, falling back to base type", error)
+                val fallbackType = FloatingPillFgsPolicy.resolveForegroundServiceType(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    hasLocationPermission = false,
+                    cameraLocationActive = false,
+                )
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(locationActive = false),
+                    fallbackType,
+                )
+                appliedFgsType = fallbackType
+            } else {
+                throw error
+            }
+        }
     }
 
     private fun createNotificationChannel() {
@@ -435,7 +566,7 @@ class FloatingPillService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(locationActive: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -447,9 +578,14 @@ class FloatingPillService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = if (locationActive) {
+            "Santa Fe OBD · Моточасы и GPS-камеры"
+        } else {
+            "Santa Fe OBD · Учёт моточасов в фоне"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_hours)
-            .setContentTitle("Santa Fe OBD · Учёт моточасов в фоне")
+            .setContentTitle(title)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -473,12 +609,15 @@ class FloatingPillService : Service() {
         (value * resources.displayMetrics.density).roundToInt()
 
     companion object {
+        private const val TAG = "FloatingPillService"
         private const val CHANNEL_ID = "floating_pill_overlay"
         private const val NOTIFICATION_ID = 1002
         private const val PREFS_NAME = "floating_pill_prefs"
         private const val KEY_X = "x"
         private const val KEY_Y = "y"
         private const val KEY_SCALE = "scale"
+        private const val KEY_SCALE_X = "scale_x"
+        private const val KEY_SCALE_Y = "scale_y"
         private const val KEY_PAYLOAD = "payload"
         private const val LONG_PRESS_DELAY_MS = 550L
         private const val TAB_HOURS = "hours"
@@ -493,7 +632,9 @@ class FloatingPillService : Service() {
             payload.alertEscalationEnabled && payload.alertLevel != "none"
 
         private fun hasBlockingOverlay(payload: FloatingPillPayload): Boolean =
-            hasAlert(payload) || payload.infoBannerText.isNotBlank()
+            hasAlert(payload) ||
+                payload.infoBannerText.isNotBlank() ||
+                FloatingPillState.effectiveCameraAlert.active
 
         private fun nextContentMode(current: String): String {
             val index = CONTENT_MODE_ORDER.indexOf(current)
@@ -503,6 +644,18 @@ class FloatingPillService : Service() {
         fun hasOverlayPermission(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
             return runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        }
+
+        fun hasLocationPermission(context: Context): Boolean {
+            val app = context.applicationContext
+            return ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    app,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
         }
 
         fun openOverlayPermissionSettings(context: Context) {
@@ -520,6 +673,45 @@ class FloatingPillService : Service() {
             }
         }
 
+        fun syncCameraLocationState(
+            context: Context,
+            active: Boolean,
+            allowStartService: Boolean,
+        ) {
+            mainHandler.post {
+                runCatching {
+                    val app = context.applicationContext
+                    val locationPermitted = hasLocationPermission(app)
+                    val effectiveActive = active && locationPermitted
+                    // Do not arm location FGS while booting headless in background; wait until UI is foreground.
+                    if (effectiveActive && !allowStartService && !FloatingPillState.cameraLocationActive) {
+                        return@runCatching
+                    }
+                    FloatingPillState.setCameraLocationActive(effectiveActive)
+                    val payload = FloatingPillState.current
+                    val keepAlive = FloatingPillFgsPolicy.shouldKeepServiceAlive(
+                        hasOverlayPermission = hasOverlayPermission(app),
+                        pillEnabled = payload.enabled,
+                        alertEscalationEnabled = payload.alertEscalationEnabled,
+                        infoBannerNotBlank = payload.infoBannerText.isNotBlank(),
+                        hasLocationPermission = locationPermitted,
+                        cameraLocationActive = effectiveActive,
+                        cameraAlertActive = FloatingPillState.effectiveCameraAlert.active,
+                    )
+                    if (keepAlive) {
+                        if (allowStartService) {
+                            ContextCompat.startForegroundService(
+                                app,
+                                Intent(app, FloatingPillService::class.java),
+                            )
+                        }
+                    } else {
+                        app.stopService(Intent(app, FloatingPillService::class.java))
+                    }
+                }
+            }
+        }
+
         fun updateFromWeb(context: Context, payloadJson: String) {
             val parsed = FloatingPillPayload.parse(payloadJson) ?: return
             mainHandler.post {
@@ -530,14 +722,26 @@ class FloatingPillService : Service() {
                         .edit()
                         .putString(KEY_PAYLOAD, payloadJson)
                         .apply()
-                    if (
-                        hasOverlayPermission(app) &&
-                        (parsed.enabled || parsed.alertEscalationEnabled || parsed.infoBannerText.isNotBlank())
-                    ) {
-                        ContextCompat.startForegroundService(
-                            app,
-                            Intent(app, FloatingPillService::class.java),
-                        )
+                    val cameraAlertActive = FloatingPillState.effectiveCameraAlert.active
+                    val overlayNeeded = hasOverlayPermission(app) &&
+                        (parsed.enabled || parsed.alertEscalationEnabled ||
+                            parsed.infoBannerText.isNotBlank() || cameraAlertActive)
+                    val keepAlive = FloatingPillFgsPolicy.shouldKeepServiceAlive(
+                        hasOverlayPermission = hasOverlayPermission(app),
+                        pillEnabled = parsed.enabled,
+                        alertEscalationEnabled = parsed.alertEscalationEnabled,
+                        infoBannerNotBlank = parsed.infoBannerText.isNotBlank(),
+                        hasLocationPermission = hasLocationPermission(app),
+                        cameraLocationActive = FloatingPillState.cameraLocationActive,
+                        cameraAlertActive = cameraAlertActive,
+                    )
+                    if (keepAlive) {
+                        if (overlayNeeded || FloatingPillState.isAppInForeground) {
+                            ContextCompat.startForegroundService(
+                                app,
+                                Intent(app, FloatingPillService::class.java),
+                            )
+                        }
                     } else {
                         app.stopService(Intent(app, FloatingPillService::class.java))
                     }

@@ -13,8 +13,10 @@ import {
   getGearModeTone,
   toAlertLevel,
 } from '../utils/telemetry';
+import type { CameraAlertLevel } from '../utils/cameraBridge';
 import { DashboardCard } from './ui/DashboardCard';
 import { GearIndicator } from './ui/GearIndicator';
+import { OverspeedCardFill } from './ui/OverspeedCardFill';
 import { RpmTachometer } from './ui/RpmTachometer';
 import { SpeedometerCard } from './ui/SpeedometerCard';
 import { StatusTag } from './ui/StatusTag';
@@ -23,9 +25,16 @@ import { EcuLiveDataContext, ThermalGauge } from './ui/ThermalGauge';
 interface HomeScreenProps {
   telemetry: TelemetryData;
   settings: DashboardSettings;
+  cameraLevel?: CameraAlertLevel;
+  cameraExcessKmh?: number;
 }
 
-export function HomeScreen({ telemetry, settings }: HomeScreenProps) {
+export function HomeScreen({
+  telemetry,
+  settings,
+  cameraLevel = 'none',
+  cameraExcessKmh = 0,
+}: HomeScreenProps) {
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
   const hasCoolantData = isEcuLive && Number.isFinite(telemetry.coolantTempC);
   const hasAtfData = isEcuLive && Number.isFinite(telemetry.atfTempC);
@@ -58,6 +67,9 @@ export function HomeScreen({ telemetry, settings }: HomeScreenProps) {
         <DashboardCard
           icon={<Gauge className="h-4 w-4" />}
           title="СКОРОСТЬ"
+          backdrop={
+            <OverspeedCardFill level={cameraLevel} excessKmh={cameraExcessKmh} />
+          }
           headerRight={
             <span className="font-ui text-xs font-normal text-[var(--text-secondary)] opacity-85">
               км/ч

@@ -64,6 +64,13 @@
   --status-crit-badge-border: rgba(239, 68, 68, 0.48);
   --status-crit-card-bg: #1f1418;
   --status-crit-card-border: #ef4444;
+  --overspeed-card-fill: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(76, 5, 25, 0.68) 0%,
+    rgba(116, 12, 42, 0.74) 36%,
+    rgba(190, 18, 60, 0.92) 74%,
+    rgba(244, 63, 94, 0.98) 100%
+  );
 
   /* Header OBD-II ECU connected indicator (decoupled neutral sage-green) */
   --obd-ok-bg: #101c1a;
@@ -163,6 +170,13 @@
   --status-crit-badge-border: rgba(239, 68, 68, 0.5);
   --status-crit-card-bg: #fef2f2;
   --status-crit-card-border: #ef4444;
+  --overspeed-card-fill: radial-gradient(
+    ellipse at 50% 50%,
+    rgba(254, 226, 226, 0.72) 0%,
+    rgba(254, 202, 202, 0.78) 36%,
+    rgba(252, 165, 165, 0.88) 74%,
+    rgba(248, 113, 113, 0.94) 100%
+  );
 
   /* Header OBD-II ECU connected indicator (decoupled neutral sage-green) */
   --obd-ok-bg: #e2efe9;
@@ -442,6 +456,17 @@
     inset 0 1px 0 rgba(255, 205, 210, 0.24),
     0 0 24px rgba(244, 63, 94, 0.2),
     0 10px 24px rgba(0, 0, 0, 0.28);
+}
+
+.overspeed-card-fill {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--overspeed-card-fill);
+  will-change: opacity;
 }
 
 .oem-dashboard-card-header--divided {

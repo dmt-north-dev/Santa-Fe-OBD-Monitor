@@ -6,6 +6,7 @@ import type {
   KeyboardEvent,
 } from 'react';
 import {
+  Camera as CameraIcon,
   Check,
   Droplet,
   Info,
@@ -47,6 +48,13 @@ import {
 import { AutomotiveNavIcon } from './ui/NavIcons';
 import { SupportModal } from './settings/SupportModal';
 import { FloatingPillTab } from './settings/FloatingPillTab';
+import { CameraTab } from './settings/CameraTab';
+import type { CameraDbUiState } from '../utils/gpsBridge';
+import type {
+  CameraSoundChannel,
+  CameraSoundTestScenario,
+  CameraUiState,
+} from '../utils/cameraBridge';
 import { WARMUP_TARGET_OPTIONS } from '../utils/warmupAlert';
 import './settings/settingsM3.css';
 
@@ -64,15 +72,29 @@ interface SettingsScreenProps {
   coolantTempC: number | null;
   atfTempC: number | null;
   onTestWarmup?: () => void;
+  cameraState: CameraUiState;
+  cameraDb: CameraDbUiState;
+  onCameraEnabledChange: (enabled: boolean) => void;
+  onCameraToleranceChange: (toleranceKmh: number) => void;
+  onCameraPillOverspeedChange: (enabled: boolean) => void;
+  onCameraSoundEnabledChange: (enabled: boolean) => void;
+  onCameraHazardSoundEnabledChange: (enabled: boolean) => void;
+  onCameraSoundVolumeChange: (volumePercent: number) => void;
+  onCameraSoundDuckMusicChange: (enabled: boolean) => void;
+  onCameraSoundChannelChange: (channel: CameraSoundChannel) => void;
+  onCameraWarnWithoutOverspeedChange: (enabled: boolean) => void;
+  onCameraSoundTest: (scenario: CameraSoundTestScenario) => void;
+  onCameraRefreshDb: () => void;
 }
 
-type SettingsTab = 'appearance' | 'typography' | 'thresholds' | 'pill';
+type SettingsTab = 'appearance' | 'typography' | 'thresholds' | 'pill' | 'cameras';
 
 const TAB_ORDER: SettingsTab[] = [
   'appearance',
   'typography',
   'thresholds',
   'pill',
+  'cameras',
 ];
 
 const THEME_OPTIONS: Array<{
@@ -132,6 +154,19 @@ export function SettingsScreen({
   coolantTempC,
   atfTempC,
   onTestWarmup,
+  cameraState,
+  cameraDb,
+  onCameraEnabledChange,
+  onCameraToleranceChange,
+  onCameraPillOverspeedChange,
+  onCameraSoundEnabledChange,
+  onCameraHazardSoundEnabledChange,
+  onCameraSoundVolumeChange,
+  onCameraSoundDuckMusicChange,
+  onCameraSoundChannelChange,
+  onCameraWarnWithoutOverspeedChange,
+  onCameraSoundTest,
+  onCameraRefreshDb,
 }: SettingsScreenProps) {
   const fontFileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
@@ -344,6 +379,20 @@ export function SettingsScreen({
           >
             <PictureInPicture2 aria-hidden="true" />
             <span>Плавающая панель</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="sm3-tab-cameras"
+            data-testid="settings-tab-cameras"
+            aria-selected={activeTab === 'cameras'}
+            aria-controls="sm3-panel-cameras"
+            tabIndex={activeTab === 'cameras' ? 0 : -1}
+            className="sm3-tab"
+            onClick={() => setActiveTab('cameras')}
+          >
+            <CameraIcon aria-hidden="true" />
+            <span>Камеры</span>
           </button>
         </div>
 
@@ -1344,6 +1393,38 @@ export function SettingsScreen({
               coolantTempC={coolantTempC}
               atfTempC={atfTempC}
               onUpdateSettings={onUpdateSettings}
+            />
+          </div>
+        )}
+
+        {activeTab === 'cameras' && (
+          <div
+            className="sm3-panel sm3-panel--cameras"
+            id="sm3-panel-cameras"
+            role="tabpanel"
+            aria-labelledby="sm3-tab-cameras"
+          >
+            <CameraTab
+              cameraState={cameraState}
+              cameraDb={cameraDb}
+              currentHours={currentHours}
+              limitHours={oilLimitHours}
+              sizeMode={settings.floatingPillSizeMode}
+              hazardsEnabled={settings.floatingPillHazards}
+              onEnabledChange={onCameraEnabledChange}
+              onToleranceChange={onCameraToleranceChange}
+              onPillOverspeedChange={onCameraPillOverspeedChange}
+              onSoundEnabledChange={onCameraSoundEnabledChange}
+              onHazardSoundEnabledChange={onCameraHazardSoundEnabledChange}
+              onSoundVolumeChange={onCameraSoundVolumeChange}
+              onSoundDuckMusicChange={onCameraSoundDuckMusicChange}
+              onSoundChannelChange={onCameraSoundChannelChange}
+              onWarnWithoutOverspeedChange={onCameraWarnWithoutOverspeedChange}
+              onSoundTest={onCameraSoundTest}
+              onHazardsChange={(enabled) =>
+                onUpdateSettings({ floatingPillHazards: enabled })
+              }
+              onRefreshDb={onCameraRefreshDb}
             />
           </div>
         )}
