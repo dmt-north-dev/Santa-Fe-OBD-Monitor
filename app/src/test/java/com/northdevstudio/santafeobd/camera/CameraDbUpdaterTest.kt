@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -616,6 +617,96 @@ class CameraDbUpdaterTest {
         assertNotNull(loaded)
         assertEquals(404, loaded!!.database.meta.build)
         assertEquals(2, loaded.database.size)
+    }
+
+    @Test
+    fun `cancelled in-flight owner does not poison a waiting caller`() = runBlocking {
+        val updater = CameraDbUpdater(storageDir = tempDir, defaultFeedUrl = "http://127.0.0.1:1/x.json")
+        val ownerStarted = CountDownLatch(1)
+        val cancelOwner = CountDownLatch(1)
+
+        val owner = async(Dispatchers.Default) {
+            updater.importLocalJson(
+                inputProvider = {
+                    object : java.io.InputStream() {
+                        private var entered = false
+                        override fun read(): Int {
+                            if (!entered) {
+                                entered = true
+                                ownerStarted.countDown()
+                            }
+                            cancelOwner.await(5, TimeUnit.SECONDS)
+                            throw CancellationException("owner cancelled mid-IO")
+                        }
+                    }
+                },
+            )
+        }
+        assertTrue("Owner did not start reading in time", ownerStarted.await(5, TimeUnit.SECONDS))
+
+        val waiterUrl = startServer {
+            MockHttpResponse(
+                statusCode = 200,
+                body = sampleFeedJson(build = 909, cameraCount = 2).toByteArray(),
+            )
+        }
+        val waiter = async(Dispatchers.Default) { updater.updateIfNeeded(feedUrl = waiterUrl, force = true) }
+
+        assertNull(
+            "Waiter must wait for the in-flight import",
+            withTimeoutOrNull(300L) { waiter.await() },
+        )
+
+        cancelOwner.countDown()
+
+        val ownerOutcome = runCatching { owner.await() }
+        assertTrue("Owner should surface its own cancellation", ownerOutcome.isFailure)
+        assertTrue(
+            "Owner failure must be its own CancellationException",
+            ownerOutcome.exceptionOrNull() is CancellationException,
+        )
+
+        val waiterResult = waiter.await()
+        assertTrue("Waiter should retry and succeed, got $waiterResult", waiterResult is CameraUpdateResult.Updated)
+        assertEquals(909, (waiterResult as CameraUpdateResult.Updated).meta.build)
+    }
+
+    @Test
+    fun `same-feed caller joins the in-flight HTTP update instead of re-fetching`() = runBlocking {
+        val firstRequest = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val requestCount = AtomicInteger(0)
+        val url = startServer {
+            if (requestCount.incrementAndGet() == 1) {
+                firstRequest.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+            }
+            MockHttpResponse(
+                statusCode = 200,
+                body = sampleFeedJson(build = 707, cameraCount = 3).toByteArray(),
+            )
+        }
+        val updater = CameraDbUpdater(storageDir = tempDir, defaultFeedUrl = url)
+
+        val owner = async(Dispatchers.Default) { updater.updateIfNeeded(force = true) }
+        assertTrue("Owner did not reach the server in time", firstRequest.await(5, TimeUnit.SECONDS))
+
+        val joiner = async(Dispatchers.Default) { updater.updateIfNeeded(force = true) }
+        assertNull(
+            "Joiner must wait for the in-flight owner flight",
+            withTimeoutOrNull(300L) { joiner.await() },
+        )
+        assertEquals(1, requestCount.get())
+
+        releaseFirst.countDown()
+
+        val ownerResult = owner.await()
+        val joinerResult = joiner.await()
+        assertTrue("Owner should report Updated, got $ownerResult", ownerResult is CameraUpdateResult.Updated)
+        assertEquals(707, (ownerResult as CameraUpdateResult.Updated).meta.build)
+        assertTrue("Joiner should return the same Updated result, got $joinerResult", joinerResult is CameraUpdateResult.Updated)
+        assertEquals(707, (joinerResult as CameraUpdateResult.Updated).meta.build)
+        assertEquals("Joiner must not re-fetch: exactly one HTTP request", 1, requestCount.get())
     }
 
     @Test

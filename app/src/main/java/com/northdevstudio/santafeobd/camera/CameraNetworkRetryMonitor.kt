@@ -19,7 +19,7 @@ class CameraNetworkRetryMonitor(
     private val feedUrlProvider: () -> String = {
         BuildConfig.DEFAULT_CAMERA_FEED_URL.ifBlank { CameraDbUpdater.DEFAULT_RADARBASE_FEED_URL }
     },
-    private val onResult: (CameraUpdateResult) -> Unit = {},
+    private val onResult: suspend (CameraUpdateResult) -> Unit = {},
 ) {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

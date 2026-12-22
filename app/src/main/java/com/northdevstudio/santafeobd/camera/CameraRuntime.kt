@@ -179,6 +179,10 @@ class CameraRuntime(
     var loadedDatabase: CameraDatabase? = null
         private set
 
+    // Main-confined: bumped at the start of each applyZoneDatabase so a slower, older
+    // apply that resumes after a newer one started cannot overwrite the newer zone set.
+    private var dbApplyGeneration = 0
+
     private var dbStatus = CameraDbStatusSnapshot(
         state = CameraDbSyncState.LOADING,
         hasFeedUrl = currentFeedUrl().isNotEmpty(),
@@ -589,23 +593,24 @@ class CameraRuntime(
             }
         }
         val nowMs = SystemClock.elapsedRealtime()
+        val gpsSpeedKmh = snapshot.speedMps
+            ?.takeIf { it.isFinite() && it >= 0f }
+            ?.let { (it * 3.6f).roundToInt() }
         val next = zoneEngine.evaluate(
             fix = fix,
             speedKmh = speedForEval,
             nowElapsedMs = nowMs,
             config = currentSettings.zoneConfig(),
+            fallbackSpeedKmh = gpsSpeedKmh,
         )
         currentAlert = next
         val cue = soundPolicy.onAlert(currentSettings, next, nowMs)
         if (cue != CameraSoundCue.NONE) {
             AlertSoundPlayer.playCue(appContext, cue, currentSettings)
         }
-        val gpsSpeedKmh = snapshot.speedMps
-            ?.takeIf { it.isFinite() && it >= 0f }
-            ?.let { (it * 3.6f).roundToInt() }
         currentAlertVisible = alertDisplayGate.onTick(
             alertKey = CameraAlertDisplayGate.alertKey(next),
-            speedKmh = speedForEval ?: gpsSpeedKmh,
+            speedKmh = next.currentSpeedKmh ?: gpsSpeedKmh,
             nowMs = nowMs,
         )
         pushCameraState(force = false)
@@ -619,9 +624,16 @@ class CameraRuntime(
         pushCameraState(force = true)
     }
 
-    private fun applyZoneDatabase() {
+    private suspend fun applyZoneDatabase() {
+        val generation = ++dbApplyGeneration
         val base = loadedDatabase ?: CameraDatabase.empty()
-        zoneEngine.replaceDatabase(CameraDatabaseMerger.merge(base, turbulenceManager.records()))
+        val (merged, index) = withContext(Dispatchers.IO) {
+            val turbulenceRecords = turbulenceManager.records()
+            val mergedDb = CameraDatabaseMerger.merge(base, turbulenceRecords)
+            mergedDb to CameraSpatialIndex.build(mergedDb)
+        }
+        if (generation != dbApplyGeneration) return
+        zoneEngine.replaceDatabase(merged, index)
     }
 
     private fun scheduleTurbulenceRefresh(fix: GpsFix) {
@@ -676,7 +688,7 @@ class CameraRuntime(
         )
     }
 
-    private fun handleUpdateResult(result: CameraUpdateResult) {
+    private suspend fun handleUpdateResult(result: CameraUpdateResult) {
         val hasFeedUrl = currentFeedUrl().isNotEmpty()
         when (result) {
             is CameraUpdateResult.NoFeedUrl -> {

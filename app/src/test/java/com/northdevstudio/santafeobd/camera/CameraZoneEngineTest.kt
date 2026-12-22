@@ -80,6 +80,58 @@ class CameraZoneEngineTest {
     }
 
     @Test
+    fun `replaceDatabase preserves active zone across a Turbulence tile hot-swap`() {
+        val camera = CameraRecord(
+            id = 1,
+            lat = camLat,
+            lng = camLng,
+            dir = 0,
+            dirType = CameraDirType.FRONT,
+            angleDeg = 30,
+            distanceM = 400,
+            speedLimitKmh = 60,
+        )
+        val engine = CameraZoneEngine(CameraDatabase.fromRecords(listOf(camera)))
+        val config = CameraConfig(toleranceKmh = 18, confirmMs = 0L, exitDebounceMs = 10_000L)
+
+        val fix = GpsFix(lat = latOffsetM(-250.0), lng = camLng, courseDeg = 0f, accuracyM = 5f, fixElapsedMs = 1_000L)
+        val before = engine.evaluate(fix = fix, speedKmh = 50, nowElapsedMs = 1_000L, config = config)
+        assertEquals(CameraAlertLevel.IN_ZONE, before.level)
+        assertEquals(1, before.cameraId)
+
+        // Hot-swap to a different (non-empty, non-matching) database.
+        val farCamera = CameraRecord(
+            id = 99,
+            lat = camLat + 0.5,
+            lng = camLng + 0.5,
+            dir = 0,
+            dirType = CameraDirType.FRONT,
+            angleDeg = 30,
+            distanceM = 400,
+            speedLimitKmh = 60,
+        )
+        engine.replaceDatabase(CameraDatabase.fromRecords(listOf(farCamera)))
+
+        val after = engine.evaluate(fix = fix, speedKmh = 50, nowElapsedMs = 2_000L, config = config)
+        assertEquals("Active zone must survive database hot-swap", CameraAlertLevel.IN_ZONE, after.level)
+        assertEquals(1, after.cameraId)
+
+        // The OBD speed cache must also survive the hot-swap: a dropped OBD frame
+        // (speedKmh = null, no GPS fallback) still resolves to the cached 50 km/h,
+        // so the zone holds instead of flashing off or falling back to a null speed.
+        val afterNullSpeed = engine.evaluate(
+            fix = fix,
+            speedKmh = null,
+            fallbackSpeedKmh = null,
+            nowElapsedMs = 2_500L,
+            config = config,
+        )
+        assertEquals("Zone must hold on the cached OBD speed after hot-swap", CameraAlertLevel.IN_ZONE, afterNullSpeed.level)
+        assertEquals(1, afterNullSpeed.cameraId)
+        assertEquals("Cached OBD speed must survive the hot-swap", 50, afterNullSpeed.currentSpeedKmh)
+    }
+
+    @Test
     fun `passed FRONT camera clears immediately even with exit debounce enabled`() {
         val db = CameraDatabase.fromRecords(
             listOf(
@@ -1208,5 +1260,69 @@ class CameraZoneEngineTest {
         assertEquals(CameraAlertLevel.IN_ZONE, expired.level)
         assertNull(expired.currentSpeedKmh)
         assertEquals(0, expired.excessKmh)
+    }
+
+    @Test
+    fun `GPS fallback fills absent OBD speed but never pollutes the OBD cache`() {
+        val db = CameraDatabase.fromRecords(
+            listOf(
+                CameraRecord(
+                    id = 50,
+                    lat = camLat,
+                    lng = camLng,
+                    dir = 0,
+                    dirType = CameraDirType.FRONT,
+                    angleDeg = 30,
+                    distanceM = 400,
+                    speedLimitKmh = 60,
+                ),
+            ),
+        )
+        val engine = CameraZoneEngine(db)
+        val config = CameraConfig(toleranceKmh = 10, confirmMs = 0L, staleSpeedMs = 3_000L, exitDebounceMs = 0L)
+
+        // No OBD sample yet: GPS 90 km/h drives OVERSPEED through the fallback.
+        val gpsOnly = engine.evaluate(
+            fix = GpsFix(lat = latOffsetM(-250.0), lng = camLng, courseDeg = 0f, accuracyM = 5f, fixElapsedMs = 1_000L),
+            speedKmh = null,
+            nowElapsedMs = 1_000L,
+            config = config,
+            fallbackSpeedKmh = 90,
+        )
+        assertEquals(CameraAlertLevel.OVERSPEED, gpsOnly.level)
+        assertEquals(90, gpsOnly.currentSpeedKmh)
+
+        // OBD arrives (60 km/h) -> overrides GPS entirely.
+        val obdArrives = engine.evaluate(
+            fix = GpsFix(lat = latOffsetM(-200.0), lng = camLng, courseDeg = 0f, accuracyM = 5f, fixElapsedMs = 2_000L),
+            speedKmh = 60,
+            nowElapsedMs = 2_000L,
+            config = config,
+            fallbackSpeedKmh = 90,
+        )
+        assertEquals(CameraAlertLevel.IN_ZONE, obdArrives.level)
+        assertEquals(60, obdArrives.currentSpeedKmh)
+
+        // OBD drops (null) within staleSpeedMs: cached OBD 60 is held, GPS 90 must NOT override.
+        val obdDrops = engine.evaluate(
+            fix = GpsFix(lat = latOffsetM(-150.0), lng = camLng, courseDeg = 0f, accuracyM = 5f, fixElapsedMs = 3_000L),
+            speedKmh = null,
+            nowElapsedMs = 3_000L,
+            config = config,
+            fallbackSpeedKmh = 90,
+        )
+        assertEquals(CameraAlertLevel.IN_ZONE, obdDrops.level)
+        assertEquals(60, obdDrops.currentSpeedKmh)
+
+        // After staleSpeedMs with no OBD, GPS fallback takes over again.
+        val obdExpired = engine.evaluate(
+            fix = GpsFix(lat = latOffsetM(-120.0), lng = camLng, courseDeg = 0f, accuracyM = 5f, fixElapsedMs = 6_000L),
+            speedKmh = null,
+            nowElapsedMs = 6_000L,
+            config = config,
+            fallbackSpeedKmh = 90,
+        )
+        assertEquals(CameraAlertLevel.OVERSPEED, obdExpired.level)
+        assertEquals(90, obdExpired.currentSpeedKmh)
     }
 }

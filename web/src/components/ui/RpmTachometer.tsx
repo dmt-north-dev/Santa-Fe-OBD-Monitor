@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import {
   RPM_MAX,
   RPM_SEGMENTS_COUNT,
   getRpmSegments,
 } from '../../utils/telemetry';
+import {
+  createPeakHoldState,
+  PEAK_HOLD_MS,
+  reducePeakHold,
+} from '../../utils/peakHold';
 
 interface RpmTachometerProps {
   rpm: number;
@@ -69,34 +74,42 @@ function useSmoothRpm(targetRpm: number): number {
 
 /**
  * Tracks recent peak RPM for the Sport Wedge Peak-Hold segment marker.
+ *
+ * The decay timer lifecycle is driven by `state.decayPending` transitions, not a
+ * per-render cleanup: arming it only when the flag flips true and clearing it only
+ * when the flag flips false (or on unmount). This keeps a pending hold alive while
+ * rpm keeps streaming below the peak, instead of cancelling it on every tick.
  */
 function usePeakHoldRpm(rpm: number): number {
-  const [peakRpm, setPeakRpm] = useState(rpm);
+  const [state, dispatch] = useReducer(reducePeakHold, rpm, createPeakHoldState);
   const holdTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (rpm >= peakRpm) {
-      if (holdTimerRef.current !== null) {
-        window.clearTimeout(holdTimerRef.current);
-        holdTimerRef.current = null;
-      }
-      setPeakRpm(rpm);
-    } else if (holdTimerRef.current === null) {
+    dispatch({ type: 'rpm', rpm });
+  }, [rpm]);
+
+  useEffect(() => {
+    if (state.decayPending && holdTimerRef.current === null) {
       holdTimerRef.current = window.setTimeout(() => {
         holdTimerRef.current = null;
-        setPeakRpm(rpm);
-      }, 1150);
+        dispatch({ type: 'decay' });
+      }, PEAK_HOLD_MS);
+    } else if (!state.decayPending && holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
     }
+  }, [state.decayPending]);
 
+  useEffect(() => {
     return () => {
       if (holdTimerRef.current !== null) {
         window.clearTimeout(holdTimerRef.current);
         holdTimerRef.current = null;
       }
     };
-  }, [rpm, peakRpm]);
+  }, []);
 
-  return peakRpm;
+  return state.peak;
 }
 
 function getBladeHeightPx(progress: number): number {

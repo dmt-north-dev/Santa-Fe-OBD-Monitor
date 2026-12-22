@@ -345,6 +345,36 @@ describe("PollingController", () => {
     await Promise.resolve();
   });
 
+  it("nulls coolant and CVVT oil temps during ACC standby so a cold start is not misread as warm", async () => {
+    vi.useFakeTimers();
+    const transport = new ScriptedTransport();
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(
+      () => transport,
+      elm,
+      {
+        baudRate: 38400,
+        enableEcoPids: false,
+        tcuConfig: DEFAULT_TCU_CONFIG,
+      },
+      () => {},
+    );
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(controller.getTelemetrySnapshot().coolantTempC).not.toBeNull();
+
+    transport.engineOff = true;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(controller.getTelemetrySnapshot().isAccStandby).toBe(true);
+    expect(controller.getTelemetrySnapshot().coolantTempC).toBeNull();
+    expect(controller.getTelemetrySnapshot().cvvtOilTempC).toBeNull();
+    expect(controller.getTelemetrySnapshot().atfTempC).toBeNull();
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
   it("reconnectNow awaits transport disconnect before opening a new connection", async () => {
     vi.useFakeTimers();
     const transport = new ScriptedTransport();

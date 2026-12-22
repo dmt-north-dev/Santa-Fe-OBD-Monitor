@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import android.webkit.JavascriptInterface
 import androidx.core.content.FileProvider
 import java.io.File
@@ -13,12 +14,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 interface UsbBridgeTransport {
     suspend fun connect(baudRate: Int): Result<Unit>
@@ -172,18 +175,23 @@ class NativeObdBridge(
         val jsHeader = lastJsHeader ?: return
         if (jsHeader.equals(BackgroundSpeedPolling.ENGINE_HEADER, ignoreCase = true)) return
         val restoreCommand = "ATSH $jsHeader\r"
-        runCatching {
-            ObdReadOnlyPolicy.assertAllowed(restoreCommand)
-            transport.write(restoreCommand.toByteArray(Charsets.US_ASCII))
-            val restoreResponse = transport.readUntilPrompt(
-                prompt = '>',
-                timeoutMs = BackgroundSpeedPolling.HEADER_TIMEOUT_MS,
-            )
-            if (restoreResponse.contains('?')) {
-                throw IllegalStateException("ELM327 отклонил восстановление заголовка: $restoreResponse")
+        // Restore must complete even if the background poller is being cancelled, otherwise
+        // the ELM327 stays on 7E0 and the next JS PID would target the wrong ECU.
+        withContext(NonCancellable) {
+            runCatching {
+                ObdReadOnlyPolicy.assertAllowed(restoreCommand)
+                transport.write(restoreCommand.toByteArray(Charsets.US_ASCII))
+                val restoreResponse = transport.readUntilPrompt(
+                    prompt = '>',
+                    timeoutMs = BackgroundSpeedPolling.HEADER_TIMEOUT_MS,
+                )
+                if (restoreResponse.contains('?')) {
+                    throw IllegalStateException("ELM327 отклонил восстановление заголовка: $restoreResponse")
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to restore ELM327 header to $jsHeader: ${error.message}", error)
             }
-        }.onFailure { error ->
-            if (error is CancellationException) throw error
         }
     }
 
@@ -602,6 +610,7 @@ class NativeObdBridge(
     }
 
     companion object {
+        private const val TAG = "NativeObdBridge"
         private const val MAX_HOURS_BACKUP_CHARS = 65_536
         private const val MAX_SHARE_BASE64_CHARS = 40_000_000
         private const val SHARE_DIR_NAME = "trip-share"

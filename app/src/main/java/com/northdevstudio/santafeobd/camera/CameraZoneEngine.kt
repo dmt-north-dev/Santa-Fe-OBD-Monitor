@@ -44,7 +44,8 @@ class CameraZoneEngine(
         db = nextDb
         spatialIndex = nextIndex
         maxDbDistanceM = computeMaxDbDistanceM(nextDb)
-        reset()
+        // Hot-swap must not drop the active alert or the OBD speed cache: a Turbulence tile
+        // refresh should continue the current zone seamlessly, not flash it off and back on.
     }
 
     fun reset() {
@@ -64,8 +65,14 @@ class CameraZoneEngine(
         speedKmh: Int?,
         nowElapsedMs: Long,
         config: CameraConfig = CameraConfig(),
+        fallbackSpeedKmh: Int? = null,
     ): CameraAlertState {
-        val effectiveSpeedKmh = resolveEffectiveSpeed(speedKmh, nowElapsedMs, config.staleSpeedMs)
+        val effectiveSpeedKmh = resolveEffectiveSpeed(
+            speedKmh,
+            fallbackSpeedKmh,
+            nowElapsedMs,
+            config.staleSpeedMs,
+        )
 
         val fixAgeMs = nowElapsedMs - fix.fixElapsedMs
         if (fixAgeMs > config.staleFixMs || fixAgeMs < -config.staleFixMs) {
@@ -299,6 +306,7 @@ class CameraZoneEngine(
 
     private fun resolveEffectiveSpeed(
         speedKmh: Int?,
+        fallbackSpeedKmh: Int?,
         nowElapsedMs: Long,
         staleSpeedMs: Long,
     ): Int? {
@@ -317,7 +325,8 @@ class CameraZoneEngine(
         }
         lastKnownSpeedKmh = null
         lastSpeedElapsedMs = null
-        return null
+        // GPS fallback only fills a genuinely absent/stale OBD feed; never pollutes the OBD cache.
+        return fallbackSpeedKmh
     }
 
     private fun resolveAlertState(

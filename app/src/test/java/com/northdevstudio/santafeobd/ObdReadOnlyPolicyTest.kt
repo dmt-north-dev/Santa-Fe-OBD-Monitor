@@ -16,7 +16,7 @@ class ObdReadOnlyPolicyTest {
             "2101\r",
             "21A0\r",
             "03\r",
-            "07\r",
+            "0902\r",
             "01 0C\r",
         )
         allowed.forEach { payload ->
@@ -25,9 +25,9 @@ class ObdReadOnlyPolicyTest {
     }
 
     @Test
-    fun `blocks every mutating OBD service prefix`() {
+    fun `blocks every service outside the read-only allowlist`() {
         val forbidden = listOf(
-            "04", "10", "11", "14", "2E", "2F", "31", "34", "35", "36", "37", "3D",
+            "04", "05", "07", "08", "0A", "10", "11", "14", "27", "2E", "2F", "31", "34", "35", "36", "37", "3D",
         )
         forbidden.forEach { prefix ->
             assertThrows(SecurityException::class.java) {

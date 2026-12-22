@@ -21,37 +21,51 @@ const ERROR_TOKENS: ReadonlyArray<string> = [
 ];
 
 /**
- * Strictly read-only OBD/UDS safety policy:
- * Blocks Mode 04 (Clear DTC), diagnostic session/reset (10/11),
- * write/IO control/routines/flashing (2E/2F/31/34/36/3D).
+ * Strictly read-only OBD/UDS safety policy (allowlist).
+ * Only the read-only diagnostic services the app actually uses are permitted:
+ * 01 (current data), 02 (freeze frame), 03 (stored DTCs), 09 (vehicle info),
+ * 21/22 (read data by id). Everything else — including Mode 04 (Clear DTC),
+ * 10/11 (session/reset), and write/IO/routine/flash services — is blocked.
+ * Commands are split on CR/LF so multi-line injection ("010D\r04") is caught
+ * line-by-line instead of only inspecting the first two characters.
  */
-const FORBIDDEN_OBD_PREFIXES: ReadonlyArray<string> = [
-  "04",
-  "10",
-  "11",
-  "14",
-  "2E",
-  "2F",
-  "31",
-  "34",
-  "35",
-  "36",
-  "37",
-  "3D",
+const ALLOWED_OBD_PREFIXES: ReadonlyArray<string> = [
+  "01",
+  "02",
+  "03",
+  "09",
+  "21",
+  "22",
 ];
 
+const HEADER_PATTERN = /^[0-9A-F]{3}$/;
+
 export function assertReadOnlyCommand(command: string): void {
-  const compact = command.replace(/\s+/g, "").toUpperCase();
-  if (compact.length === 0) {
+  const lines = command
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.replace(/\s+/g, "").toUpperCase())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) {
     throw new Error("Пустая команда");
   }
-  if (compact.startsWith("AT")) {
-    return;
+  for (const line of lines) {
+    if (line.startsWith("AT")) {
+      continue;
+    }
+    const servicePrefix = line.slice(0, 2);
+    if (!ALLOWED_OBD_PREFIXES.includes(servicePrefix)) {
+      throw new Error(
+        `Заблокировано политикой read-only: команда ${line} запрещена (только чтение)`,
+      );
+    }
   }
-  const servicePrefix = compact.slice(0, 2);
-  if (FORBIDDEN_OBD_PREFIXES.includes(servicePrefix)) {
+}
+
+export function assertValidHeader(header: string): void {
+  const normalized = header.trim().toUpperCase();
+  if (!HEADER_PATTERN.test(normalized)) {
     throw new Error(
-      `Заблокировано политикой read-only: команда ${compact} запрещена (только чтение)`,
+      `Недопустимый заголовок ${header}: ожидаются 3 шестнадцатеричных символа (например 7E0)`,
     );
   }
 }
@@ -150,6 +164,7 @@ export class Elm327Client {
 
   async setHeader(header: string): Promise<void> {
     const normalized = header.trim().toUpperCase();
+    assertValidHeader(normalized);
     return this.withLock(async () => {
       if (this.currentHeader === normalized) {
         return;
@@ -167,6 +182,7 @@ export class Elm327Client {
     if (!normalized.startsWith("AT")) {
       throw new Error(`Ожидалась AT-команда, получено: ${normalized}`);
     }
+    assertReadOnlyCommand(normalized);
     return this.withLock(async () => {
       const resp = await this.executeLocked(normalized, timeoutMs);
       if (isElmError(resp)) {
@@ -183,6 +199,7 @@ export class Elm327Client {
   ): Promise<string> {
     const normalizedHeader = header.trim().toUpperCase();
     const normalizedPid = pidCommand.trim().toUpperCase();
+    assertValidHeader(normalizedHeader);
     assertReadOnlyCommand(normalizedPid);
 
     return this.withLock(async () => {

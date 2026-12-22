@@ -100,6 +100,20 @@ class CameraDbUpdater(
     private var inFlightUrl: String? = null
     private var inFlightDeferred: CompletableDeferred<CameraUpdateResult>? = null
 
+    /**
+     * Clears the in-flight marker for [deferred] before the owner completes it, so a waiting
+     * caller woken by `complete(...)` (or `FLIGHT_CANCELLED`) can immediately retry as the new
+     * owner instead of re-joining the just-completed flight.
+     */
+    private fun releaseFlight(deferred: CompletableDeferred<CameraUpdateResult>) {
+        synchronized(flightLock) {
+            if (inFlightDeferred === deferred) {
+                inFlightDeferred = null
+                inFlightUrl = null
+            }
+        }
+    }
+
     suspend fun loadDatabase(): CameraDbLoadResult? = withContext(ioDispatcher) {
         storageMutex.withLock {
             decodeFileOrNull(primaryFile)?.let { db ->
@@ -175,7 +189,15 @@ class CameraDbUpdater(
                 }
             }
 
-            joinExisting?.let { return it.await() }
+            val joined = joinExisting
+            if (joined != null) {
+                val result = joined.await()
+                if (result === FLIGHT_CANCELLED) {
+                    // Owner was cancelled before producing a result: retry as the new owner.
+                    continue
+                }
+                return result
+            }
             if (waitOther != null) {
                 waitOther.await()
                 continue
@@ -186,25 +208,21 @@ class CameraDbUpdater(
                 val result = withContext(ioDispatcher) {
                     executeHttpUpdate(targetUrl, force)
                 }
+                releaseFlight(deferred)
                 deferred.complete(result)
                 result
             } catch (e: CancellationException) {
-                deferred.cancel(e)
+                releaseFlight(deferred)
+                deferred.complete(FLIGHT_CANCELLED)
                 throw e
             } catch (t: Throwable) {
                 val error = CameraUpdateResult.Error(
                     message = t.message ?: t.javaClass.simpleName,
                     cause = t,
                 )
+                releaseFlight(deferred)
                 deferred.complete(error)
                 error
-            } finally {
-                synchronized(flightLock) {
-                    if (inFlightDeferred === deferred) {
-                        inFlightDeferred = null
-                        inFlightUrl = null
-                    }
-                }
             }
         }
     }
@@ -246,25 +264,21 @@ class CameraDbUpdater(
             val deferred = requireNotNull(ownDeferred)
             return try {
                 val result = executeLocalImport(inputProvider, sourceLabel)
+                releaseFlight(deferred)
                 deferred.complete(result)
                 result
             } catch (e: CancellationException) {
-                deferred.cancel(e)
+                releaseFlight(deferred)
+                deferred.complete(FLIGHT_CANCELLED)
                 throw e
             } catch (t: Throwable) {
                 val error = CameraUpdateResult.Error(
                     message = t.message ?: t.javaClass.simpleName,
                     cause = t,
                 )
+                releaseFlight(deferred)
                 deferred.complete(error)
                 error
-            } finally {
-                synchronized(flightLock) {
-                    if (inFlightDeferred === deferred) {
-                        inFlightDeferred = null
-                        inFlightUrl = null
-                    }
-                }
             }
         }
     }
@@ -760,6 +774,11 @@ class CameraDbUpdater(
         private const val MAX_REDIRECTS = 3
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
+
+        // Completing (not cancelling) the in-flight deferred with this sentinel lets a
+        // still-active waiter detect the owner's cancellation and retry as the new owner,
+        // instead of receiving a spurious CancellationException it never caused.
+        private val FLIGHT_CANCELLED = CameraUpdateResult.Error(message = "Camera update flight was cancelled")
 
         fun isAllowedFeedUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()

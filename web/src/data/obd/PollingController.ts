@@ -338,6 +338,9 @@ export class PollingController {
               continue;
             }
             wasEngineRunning = false;
+            slowStepIndex = 0;
+            lastSlowPollAtMs = 0;
+            lastTcuGear = "—";
             this.onHoursTick?.({
               rpm: 0,
               speedKmh: 0,
@@ -359,6 +362,12 @@ export class PollingController {
               intakeAirTempC: null,
               // ECU is asleep: 011F from the previous trip must not leak into the next start
               runTimeSec: null,
+              // Temps/pressures from the previous trip must not leak into the next cold start
+              coolantTempC: null,
+              cvvtOilTempC: null,
+              atfTempC: null,
+              mapKpa: null,
+              engineLoadPct: null,
               pollingHz: 0,
               lastError: null,
             });
