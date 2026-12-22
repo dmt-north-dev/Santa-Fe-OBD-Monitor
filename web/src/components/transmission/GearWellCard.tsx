@@ -7,6 +7,7 @@ interface GearWellCardProps {
   gear: number;
   isDark: boolean;
   glowEnabled: boolean;
+  hasData?: boolean;
 }
 
 const CX = 142;
@@ -17,18 +18,22 @@ export function GearWellCard({
   gear,
   isDark,
   glowEnabled,
+  hasData = true,
 }: GearWellCardProps) {
   const uid = useId().replace(/:/g, '');
   const id = (name: string) => `tx-gw-${uid}-${name}`;
 
   const hasValidDriveGear =
-    selector === 'D' && Number.isFinite(gear) && Math.round(gear) >= 1;
-  const gearDisplay =
-    selector === 'D'
+    hasData && selector === 'D' && Number.isFinite(gear) && Math.round(gear) >= 1;
+  const gearDisplay = !hasData
+    ? '—'
+    : selector === 'D'
       ? hasValidDriveGear
         ? String(Math.min(6, Math.round(gear)))
         : 'D'
       : selector;
+  const isDriveMode = hasData && selector === 'D';
+  const isPowerMode = hasData && (selector === 'D' || selector === 'R');
 
   // Trigger crisp optical pulse ring & numeral pop whenever the displayed gear changes
   const prevDisplayRef = useRef(gearDisplay);
@@ -42,8 +47,11 @@ export function GearWellCard({
   }, [gearDisplay]);
 
   // Mode-aware optical accent palette (D inherits user accent, R stays semantic)
-  const accentColor =
-    selector === 'R'
+  const accentColor = !hasData
+    ? isDark
+      ? '#64748b'
+      : '#94a3b8'
+    : selector === 'R'
       ? isDark
         ? '#f97316'
         : '#dc2626'
@@ -53,8 +61,11 @@ export function GearWellCard({
           ? '#94a3b8'
           : '#475569';
 
-  const digitColor =
-    selector === 'R'
+  const digitColor = !hasData
+    ? isDark
+      ? '#64748b'
+      : '#94a3b8'
+    : selector === 'R'
       ? isDark
         ? '#fff1e6'
         : '#b91c1c'
@@ -272,7 +283,7 @@ export function GearWellCard({
                 stroke={`url(#${id('halo-vert')})`}
                 strokeWidth="1.7"
                 strokeLinecap="round"
-                opacity={selector === 'D' || selector === 'R' ? 0.94 : 0.42}
+                opacity={isPowerMode ? 0.94 : 0.42}
               />
               <path
                 d={rightHaloArc}
@@ -280,7 +291,7 @@ export function GearWellCard({
                 stroke={`url(#${id('halo-vert')})`}
                 strokeWidth="1.7"
                 strokeLinecap="round"
-                opacity={selector === 'D' || selector === 'R' ? 0.94 : 0.42}
+                opacity={isPowerMode ? 0.94 : 0.42}
               />
 
               {glowEnabled && isDark && (
@@ -291,7 +302,7 @@ export function GearWellCard({
                     stroke={accentColor}
                     strokeWidth="6.5"
                     strokeLinecap="round"
-                    opacity={selector === 'D' || selector === 'R' ? 0.16 : 0.05}
+                    opacity={isPowerMode ? 0.16 : 0.05}
                   />
                   <path
                     d={rightHaloArc}
@@ -299,7 +310,7 @@ export function GearWellCard({
                     stroke={accentColor}
                     strokeWidth="6.5"
                     strokeLinecap="round"
-                    opacity={selector === 'D' || selector === 'R' ? 0.16 : 0.05}
+                    opacity={isPowerMode ? 0.16 : 0.05}
                   />
                 </>
               )}
@@ -331,7 +342,7 @@ export function GearWellCard({
               <polygon
                 points="274,115 279.2,124.5 268.8,124.5"
                 fill={accentColor}
-                opacity={selector === 'D' ? 0.94 : 0.45}
+                opacity={isDriveMode ? 0.94 : 0.45}
               />
             </g>
 
@@ -551,7 +562,7 @@ export function GearWellCard({
             />
 
             {/* Gear shift rapid optical pulse ring around bezel */}
-            {shiftSeq > 0 && (
+            {shiftSeq > 0 && hasData && (
               <circle
                 key={`pulse-${shiftSeq}`}
                 cx={CX}

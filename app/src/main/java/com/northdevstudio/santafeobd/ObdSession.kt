@@ -91,6 +91,20 @@ object ObdSession {
     private var cameraRuntime: CameraRuntime? = null
     private var backgroundSpeedPoller: BackgroundSpeedPoller? = null
     private var appContextRef: Context? = null
+    private var backgroundTickActive: Boolean = false
+    private val backgroundTickRunnable: Runnable = Runnable {
+        if (!backgroundTickActive) return@Runnable
+        val view = webView ?: run {
+            backgroundTickActive = false
+            return@Runnable
+        }
+        if (!BackgroundJsTick.shouldTick(isUiVisible, resumeCoordinator.pageLoaded, true)) {
+            backgroundTickActive = false
+            return@Runnable
+        }
+        view.evaluateJavascript(BackgroundJsTick.TICK_SCRIPT, null)
+        mainHandler.postDelayed(backgroundTickRunnable, BackgroundJsTick.TICK_INTERVAL_MS)
+    }
 
     @Volatile
     private var pendingTab: String? = null
@@ -213,6 +227,22 @@ object ObdSession {
         return created
     }
 
+    private fun syncBackgroundTickPump() {
+        val shouldRun = BackgroundJsTick.shouldTick(
+            uiVisible = isUiVisible,
+            pageLoaded = resumeCoordinator.pageLoaded,
+            viewAvailable = webView != null,
+        )
+        if (shouldRun && !backgroundTickActive) {
+            backgroundTickActive = true
+            mainHandler.removeCallbacks(backgroundTickRunnable)
+            mainHandler.postDelayed(backgroundTickRunnable, BackgroundJsTick.TICK_INTERVAL_MS)
+        } else if (!shouldRun && backgroundTickActive) {
+            backgroundTickActive = false
+            mainHandler.removeCallbacks(backgroundTickRunnable)
+        }
+    }
+
     fun loadSavedAccentTheme(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return SplashAccentPalette.normalizeThemeId(prefs.getString(KEY_ACCENT_THEME, null))
@@ -223,6 +253,7 @@ object ObdSession {
             resumeBridge()
         }
         cameraRuntime?.onUiVisibilityChanged(visible)
+        syncBackgroundTickPump()
     }
 
     fun onLocationPermissionChanged() {
@@ -446,6 +477,8 @@ object ObdSession {
         if (isUiVisible) return
         mainHandler.postDelayed({
             if (isUiVisible || webView !== view) return@postDelayed
+            backgroundTickActive = false
+            mainHandler.removeCallbacks(backgroundTickRunnable)
             backgroundSpeedPoller?.stop()
             backgroundSpeedPoller = null
             cameraRuntime?.stop()
@@ -560,6 +593,7 @@ object ObdSession {
                     if (resumeCoordinator.onPageLoaded()) {
                         resumeBridge()
                     }
+                    syncBackgroundTickPump()
                 }
             }
         }

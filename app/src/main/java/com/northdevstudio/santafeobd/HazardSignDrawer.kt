@@ -58,6 +58,7 @@ class HazardSignDrawer(context: Context) {
         "rough_road" -> R.drawable.hazard_sign_1_16
         "accident" -> R.drawable.hazard_sign_1_33
         "speed_bump" -> R.drawable.hazard_sign_1_17
+        "tram_crossing" -> R.drawable.hazard_sign_1_5
         "no_stop" -> R.drawable.hazard_sign_2_5
         "hidden_patrol" -> R.drawable.hazard_sign_7_13
         "camera_box" -> R.drawable.hazard_sign_8_23

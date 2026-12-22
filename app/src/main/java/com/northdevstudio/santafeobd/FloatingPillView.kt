@@ -550,7 +550,7 @@ class FloatingPillView(context: Context) : View(context) {
             backgroundDrawable.apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = resolvedCornerRadius()
-                setColor(bgColor)
+                setColors(FloatingPillBackground.solidColors(bgColor))
                 setStroke(dp(2), borderColor)
             }
             alertLabelPaint.color = textColor
@@ -561,14 +561,12 @@ class FloatingPillView(context: Context) : View(context) {
 
         if (cameraAlert.active) {
             val overspeed = cameraAlert.overspeed
-            val bgColor: Int
             val borderColor: Int
             var textColor = Color.WHITE
             if (cameraAlert.isHazard) {
-                val topColor = Color.parseColor("#4B5563")
-                val bottomColor = Color.parseColor("#374151")
-                borderColor = Color.parseColor("#9CA3AF")
-                textColor = Color.WHITE
+                val hazardBg = FloatingPillBackground.hazard()
+                borderColor = hazardBg.borderColor
+                textColor = hazardBg.textColor
                 hazardDistancePaint.color = Color.parseColor("#E5E7EB")
                 hazardCaptionPaint.color = Color.argb(230, 255, 255, 255)
                 hazardDividerPaint.color = Color.argb(82, 255, 255, 255)
@@ -578,26 +576,30 @@ class FloatingPillView(context: Context) : View(context) {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = resolvedCornerRadius()
                     orientation = GradientDrawable.Orientation.TOP_BOTTOM
-                    setColors(intArrayOf(topColor, bottomColor))
+                    setColors(hazardBg.colors)
                     setStroke(dp(2), borderColor)
                 }
                 hazardLabelPaint.color = textColor
                 return
             }
-            bgColor = if (overspeed) Color.parseColor("#DC1E46") else Color.parseColor("#065F46")
-            if (overspeed) {
-                val base = Color.parseColor("#FECDD3")
+            val cameraBg = FloatingPillBackground.camera(overspeed)
+            if (cameraBg.pulsingBorder) {
                 val alpha = (255f * (0.5f + 0.5f * pulseFactor)).roundToInt().coerceIn(0, 255)
-                borderColor = Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base))
-                textColor = Color.WHITE
+                borderColor = Color.argb(
+                    alpha,
+                    Color.red(cameraBg.borderColor),
+                    Color.green(cameraBg.borderColor),
+                    Color.blue(cameraBg.borderColor),
+                )
+                textColor = cameraBg.textColor
             } else {
-                borderColor = Color.parseColor("#6EE7B7")
-                textColor = Color.parseColor("#ECFDF5")
+                borderColor = cameraBg.borderColor
+                textColor = cameraBg.textColor
             }
             backgroundDrawable.apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = resolvedCornerRadius()
-                setColor(bgColor)
+                setColors(cameraBg.colors)
                 setStroke(dp(2), borderColor)
             }
             cameraSpeedPaint.color = textColor
@@ -679,7 +681,7 @@ class FloatingPillView(context: Context) : View(context) {
         backgroundDrawable.apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = resolvedCornerRadius()
-            setColor(bgColor)
+            setColors(FloatingPillBackground.solidColors(bgColor))
             setStroke(borderWidthPx, borderColor)
         }
         hoursPaint.color = textColor

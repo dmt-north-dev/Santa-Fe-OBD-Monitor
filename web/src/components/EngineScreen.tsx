@@ -9,7 +9,7 @@ import {
 import { DashboardCard } from './ui/DashboardCard';
 import { RpmTachometer } from './ui/RpmTachometer';
 import { StatusTag } from './ui/StatusTag';
-import { EcuLiveDataContext, ThermalGauge } from './ui/ThermalGauge';
+import { EcuAccStandbyContext, EcuLiveDataContext, ThermalGauge } from './ui/ThermalGauge';
 
 interface EngineScreenProps {
   telemetry: TelemetryData;
@@ -219,6 +219,7 @@ function RealisticHorizontalGauge({
 
 export function EngineScreen({ telemetry, settings }: EngineScreenProps) {
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
   const availability = telemetry.availableFields;
   const hasCoolantData =
     isEcuLive &&
@@ -234,12 +235,12 @@ export function EngineScreen({ telemetry, settings }: EngineScreenProps) {
     (availability ? Boolean(availability.ecoActive) : true);
   const coolantStatus = hasCoolantData
     ? getCoolantStatus(telemetry.coolantTempC, settings.coolantWarnC)
-    : { level: 'normal' as const, label: 'Нет данных' };
+    : { level: 'normal' as const, label: isAccStandby ? '—' : 'Нет данных' };
   const oilStatus = hasOilData
     ? getOilStatus(telemetry.oilTempC)
     : {
         level: 'normal' as const,
-        label: isEcuLive ? 'Нет данных ЭБУ' : 'Нет данных',
+        label: isAccStandby ? '—' : isEcuLive ? 'Нет данных ЭБУ' : 'Нет данных',
       };
 
   const pid = (code: string) => (settings.showPidCodes ? ` (${code})` : '');
@@ -312,7 +313,9 @@ export function EngineScreen({ telemetry, settings }: EngineScreenProps) {
               level={hasEcoData && telemetry.ecoActive ? 'normal' : 'neutral'}
               label={
                 !hasEcoData
-                  ? 'Нет данных'
+                  ? isAccStandby
+                    ? '—'
+                    : 'Нет данных'
                   : telemetry.ecoActive
                     ? 'ВКЛ'
                     : 'ВЫКЛ'
@@ -356,7 +359,13 @@ export function EngineScreen({ telemetry, settings }: EngineScreenProps) {
               </div>
 
               <RealisticHorizontalGauge
-                ariaLabel={hasMap ? `Впуск MAP: ${displayMap} кПа` : 'Впуск MAP: нет данных'}
+                ariaLabel={
+                  hasMap
+                    ? `Впуск MAP: ${displayMap} кПа`
+                    : isAccStandby
+                      ? 'Впуск MAP: —'
+                      : 'Впуск MAP: нет данных'
+                }
                 pct={mapPct}
                 activeColor={mapColor}
                 glow={settings.rpmGlow}
@@ -407,7 +416,11 @@ export function EngineScreen({ telemetry, settings }: EngineScreenProps) {
 
               <RealisticHorizontalGauge
                 ariaLabel={
-                  hasLoad ? `Нагрузка двигателя: ${displayLoad}%` : 'Нагрузка двигателя: нет данных'
+                  hasLoad
+                    ? `Нагрузка двигателя: ${displayLoad}%`
+                    : isAccStandby
+                      ? 'Нагрузка двигателя: —'
+                      : 'Нагрузка двигателя: нет данных'
                 }
                 pct={loadPct}
                 activeColor={loadColor}

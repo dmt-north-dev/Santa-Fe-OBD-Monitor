@@ -4,6 +4,11 @@ object HazardCatalog {
     const val REGULAR_CAMERA_TYPE = 1
     const val PLATON_TYPE = 17
     const val STOP_LINE_TYPE = 3
+    const val ROUGH_ROAD_TYPE = 62
+    const val SPEED_BUMP_TYPE = 64
+    const val SPEED_BUMPS_TYPE = 65
+    const val TRAM_CROSSING_TYPE = 66
+    const val RAILWAY_CROSSING_TYPE = 706
 
     private val SECTION_TYPES = setOf(4, 41, 42, 43)
 
@@ -29,7 +34,8 @@ object HazardCatalog {
         62 to "Неровность",
         63 to "Авария",
         64 to "Лежачий полицейский",
-        65 to "Лежачие полицейские",
+        65 to "Лежачий полицейский",
+        66 to "Трамвайный переезд",
         103 to "Проезд без остановки",
         104 to "Скрытый патруль",
         105 to "Мобильная засада",
@@ -86,6 +92,7 @@ object HazardCatalog {
         62 -> "rough_road"
         63 -> "accident"
         64, 65 -> "speed_bump"
+        66 -> "tram_crossing"
         103 -> "no_stop"
         104 -> "hidden_patrol"
         106 -> "camera_box"

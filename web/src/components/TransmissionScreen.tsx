@@ -32,9 +32,9 @@ export function TransmissionScreen({
     Number.isFinite(telemetry.tccSlipRpm) &&
     (availability ? Boolean(availability.tcc) : true);
   const hasRpmData =
-    isEcuLive &&
     Number.isFinite(telemetry.rpm) &&
     (availability ? Boolean(availability.rpm) : true);
+  const hasSelectorData = isEcuLive;
 
   const history = useTransmissionHistory(telemetry, hasAtfData, hasTccData);
   const pid = (code: string) => (settings.showPidCodes ? `(${code})` : '');
@@ -49,6 +49,7 @@ export function TransmissionScreen({
         <GearWellCard
           selector={telemetry.selector}
           gear={telemetry.gear}
+          hasData={hasSelectorData}
           isDark={isDark}
           glowEnabled={settings.rpmGlow}
         />
@@ -56,6 +57,7 @@ export function TransmissionScreen({
         <SelectorCard
           selector={telemetry.selector}
           pidSuffix={pid('21A0[22]')}
+          hasData={hasSelectorData}
           isDark={isDark}
           glowEnabled={settings.rpmGlow}
         />

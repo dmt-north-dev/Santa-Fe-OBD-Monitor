@@ -1,6 +1,6 @@
 import { memo, useContext, type CSSProperties, type ReactNode } from 'react';
 import type { DashboardSettings, TelemetryData } from '../types/dashboard';
-import { EcuLiveDataContext } from './ui/ThermalGauge';
+import { EcuAccStandbyContext, EcuLiveDataContext } from './ui/ThermalGauge';
 import {
   getFuelTrimStatus,
   getMixtureDiagnosis,
@@ -101,6 +101,8 @@ export const FuelScreen = memo(function FuelScreen({
 }: FuelScreenProps) {
   const liveContext = useContext(EcuLiveDataContext);
   const isEcuLive = liveContext ?? false;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
+  const emptyLabel = isAccStandby ? '—' : 'Нет данных';
   const isLight = resolvedTheme === 'light';
   const glowEnabled = settings?.rpmGlow ?? true;
   const showPid = Boolean(settings?.showPidCodes);
@@ -119,7 +121,7 @@ export const FuelScreen = memo(function FuelScreen({
   const hasMap =
     isEcuLive && isFiniteNumber(telemetry.mapKpa) && fieldAvailable('mapKpa');
   const hasRpm =
-    isEcuLive && isFiniteNumber(telemetry.rpm) && fieldAvailable('rpm');
+    isFiniteNumber(telemetry.rpm) && fieldAvailable('rpm');
   const hasFuelStatus =
     isEcuLive &&
     telemetry.fuelSystemStatus !== null &&
@@ -155,13 +157,13 @@ export const FuelScreen = memo(function FuelScreen({
   const ltftColor = ltftLevel === 'neutral' ? 'var(--fuel-muted)' : levelToColorVar(ltftLevel);
 
   const stftBadgeText = stft === null
-    ? 'Нет данных'
+    ? emptyLabel
     : isOpenLoop
       ? 'Open Loop'
       : 'Лямбда активна';
   const stftBadgeClass = stft === null ? 'neutral' : stftLevel;
 
-  const ltftBadgeText = ltft === null ? 'Нет данных' : ltftStatus.label;
+  const ltftBadgeText = ltft === null ? emptyLabel : ltftStatus.label;
   const ltftBadgeClass = ltft === null ? 'neutral' : ltftStatus.level;
 
   const stftMinMax = stftHistory.length
@@ -176,6 +178,10 @@ export const FuelScreen = memo(function FuelScreen({
     mapKpa: hasMap ? telemetry.mapKpa : null,
     isLive: isEcuLive,
   });
+
+  const diagBadge = isAccStandby ? '—' : diag.badge;
+  const diagTitle = isAccStandby ? '—' : diag.title;
+  const diagDesc = isAccStandby ? '' : diag.desc;
 
   const sum =
     stft !== null && ltft !== null ? Number((stft + ltft).toFixed(1)) : null;
@@ -197,10 +203,10 @@ export const FuelScreen = memo(function FuelScreen({
     : '— об/мин';
 
   let loopBadgeClass: ColorLevel = 'neutral';
-  let loopBadgeText = 'Нет данных';
+  let loopBadgeText = isAccStandby ? '—' : 'Нет данных';
   let loopDotClass = 'offline';
-  let loopTitle = 'Статус контура недоступен';
-  let loopSub = 'Подключите адаптер ELM327';
+  let loopTitle = isAccStandby ? '—' : 'Статус контура недоступен';
+  let loopSub = isAccStandby ? '' : 'Подключите адаптер ELM327';
   if (isEcuLive && loopMode === 'open') {
     loopBadgeClass = 'cyan';
     loopBadgeText = 'Open Loop';
@@ -224,7 +230,7 @@ export const FuelScreen = memo(function FuelScreen({
   }
 
   const mapNote = map === null
-    ? 'Нет данных'
+    ? emptyLabel
     : map > 70
       ? 'Нагрузка'
       : map < 40
@@ -240,7 +246,7 @@ export const FuelScreen = memo(function FuelScreen({
 
   const iatText = iat === null ? null : iat < 0 ? `−${Math.abs(iat)}` : String(iat);
   const iatNote = iat === null
-    ? 'Нет данных'
+    ? emptyLabel
     : iat < 0
       ? 'Мороз'
       : iat >= 45
@@ -309,6 +315,7 @@ export const FuelScreen = memo(function FuelScreen({
                   isLight={isLight}
                   glowEnabled={glowEnabled}
                   ariaLabel="График STFT за 60 секунд"
+                  emptyLabel={isAccStandby ? '—' : 'Нет данных ЭБУ'}
                 />
               </div>
             </div>
@@ -376,6 +383,7 @@ export const FuelScreen = memo(function FuelScreen({
                   isLight={isLight}
                   glowEnabled={glowEnabled}
                   ariaLabel="График LTFT за 60 секунд"
+                  emptyLabel={isAccStandby ? '—' : 'Нет данных ЭБУ'}
                 />
               </div>
             </div>
@@ -423,7 +431,7 @@ export const FuelScreen = memo(function FuelScreen({
               </svg>
               <h2 className="fuel-card-title">Баланс смеси · STFT + LTFT</h2>
             </div>
-            <span className={`fuel-status-pill ${diag.level}`}>{diag.badge}</span>
+            <span className={`fuel-status-pill ${diag.level}`}>{diagBadge}</span>
           </header>
 
           <div className="fuel-balance-body">
@@ -463,8 +471,8 @@ export const FuelScreen = memo(function FuelScreen({
 
             <div className={`fuel-verdict-box ${diag.level}`}>
               <div style={{ minWidth: 0 }}>
-                <div className="fuel-verdict-title">{diag.title}</div>
-                <div className="fuel-verdict-desc">{diag.desc}</div>
+                <div className="fuel-verdict-title">{diagTitle}</div>
+                <div className="fuel-verdict-desc">{diagDesc}</div>
               </div>
             </div>
           </div>
@@ -528,7 +536,7 @@ export const FuelScreen = memo(function FuelScreen({
                   <div
                     className="fuel-uni-bar"
                     role="img"
-                    aria-label={`MAP ${map === null ? 'нет данных' : `${map} кПа`}`}
+                    aria-label={`MAP ${map === null ? (isAccStandby ? '—' : 'нет данных') : `${map} кПа`}`}
                   >
                     <div className="fuel-uni-inner">
                       <div
@@ -568,7 +576,7 @@ export const FuelScreen = memo(function FuelScreen({
                   <div
                     className="fuel-uni-bar"
                     role="img"
-                    aria-label={`IAT ${iat === null ? 'нет данных' : `${iat} °C`}`}
+                    aria-label={`IAT ${iat === null ? (isAccStandby ? '—' : 'нет данных') : `${iat} °C`}`}
                   >
                     <div className="fuel-uni-inner">
                       <div

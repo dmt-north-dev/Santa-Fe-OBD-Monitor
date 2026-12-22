@@ -33,6 +33,7 @@ export interface EcuConnectionState {
   protocol: string | null;
   lastFrameAt: number | null;
   errorMessage: string | null;
+  isAccStandby: boolean;
 }
 
 export type ThemeMode = 'dark' | 'light' | 'auto';

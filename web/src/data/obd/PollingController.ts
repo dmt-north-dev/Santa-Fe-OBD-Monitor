@@ -12,6 +12,7 @@ import { StandardPidParser } from "../../domain/parser/StandardPidParser";
 import type { EngineHoursTick } from "../../domain/hours/EngineHoursTracker";
 import type { ObdTransport } from "../transport/ObdTransport";
 import type { Elm327Client } from "./Elm327Client";
+import { waitForDelay, waitForNextCycle } from "./backgroundTick";
 
 const ENGINE_HEADER = "7E0";
 const SLOW_POLL_INTERVAL_MS = 2500;
@@ -20,6 +21,8 @@ const TCU_BACKOFF_INTERVAL_MS = 4000;
 const RECONNECT_DELAY_MS = 2500;
 const CYCLE_IDLE_DELAY_MS = 40;
 const ACC_POLL_DELAY_USB_MS = 4500;
+// A single failed engine cycle must not be mistaken for ACC standby (would close the trip).
+const ACC_STANDBY_CONFIRM_COUNT = 2;
 const MAX_CONSECUTIVE_ENGINE_ERRORS = 3;
 const HZ_WINDOW_SIZE = 10;
 // Consecutive failed TCU polls after which the held gear is considered stale.
@@ -27,9 +30,7 @@ const TCU_GEAR_HOLD_MAX_MISSES = 5;
 const NON_FATAL_LOG_THROTTLE_MS = 60_000;
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    globalThis.setTimeout(resolve, ms);
-  });
+  return waitForDelay(ms);
 }
 
 function getMonotonicMs(): number {
@@ -151,6 +152,8 @@ export class PollingController {
           pollingHz: 0,
           isAccStandby: false,
           lastError: null,
+          // A new session must not carry engine run time from the previous one
+          runTimeSec: null,
           // A new session must not display a gear confirmed by the previous one
           gear: "—",
           stftPct: null,
@@ -203,6 +206,7 @@ export class PollingController {
 
   private async runPollingSession(transport: ObdTransport, epoch: number): Promise<void> {
     let consecutiveEngineErrors = 0;
+    let consecutiveAccProbes = 0;
     let consecutiveTcuErrors = 0;
     let lastSlowPollAtMs = 0;
     let slowStepIndex = 0;
@@ -318,13 +322,21 @@ export class PollingController {
 
         hadEngineSuccess = true;
         consecutiveEngineErrors = 0;
+        consecutiveAccProbes = 0;
       } catch (err) {
+        const msg = err instanceof Error ? err.message : "Ошибка ЭБУ 7E0";
         // Check if adapter itself is alive (ACC parking mode: head unit on, ECU asleep)
         try {
           const atrvRaw = await this.elmClient.queryAtCommand("ATRV");
           const parsedAtrv = StandardPidParser.parseAtrvVoltage(atrvRaw);
           if (parsedAtrv !== null) {
             consecutiveEngineErrors = 0;
+            consecutiveAccProbes += 1;
+            if (consecutiveAccProbes < ACC_STANDBY_CONFIRM_COUNT) {
+              this.updateTelemetry({ lastError: msg });
+              await sleep(CYCLE_IDLE_DELAY_MS);
+              continue;
+            }
             wasEngineRunning = false;
             this.onHoursTick?.({
               rpm: 0,
@@ -345,6 +357,8 @@ export class PollingController {
               ltftPct: null,
               fuelSystemStatus: null,
               intakeAirTempC: null,
+              // ECU is asleep: 011F from the previous trip must not leak into the next start
+              runTimeSec: null,
               pollingHz: 0,
               lastError: null,
             });
@@ -357,7 +371,6 @@ export class PollingController {
         }
 
         consecutiveEngineErrors += 1;
-        const msg = err instanceof Error ? err.message : "Ошибка ЭБУ 7E0";
         this.updateTelemetry({ lastError: msg });
         if (consecutiveEngineErrors >= MAX_CONSECUTIVE_ENGINE_ERRORS) {
           return;
@@ -560,7 +573,7 @@ export class PollingController {
         lastError: hadEngineSuccess ? tcuWarning : this.telemetryState.lastError,
       });
 
-      await sleep(CYCLE_IDLE_DELAY_MS);
+      await waitForNextCycle(CYCLE_IDLE_DELAY_MS);
     }
   }
 

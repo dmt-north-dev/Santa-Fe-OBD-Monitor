@@ -71,7 +71,7 @@ object AlertSoundPlayer {
             CameraSoundCue.HAZARD -> CuePattern.HAZARD
             CameraSoundCue.NONE -> return
         }
-        playPattern(context.applicationContext, pattern, settings)
+        playPattern(context.applicationContext, pattern, settings, alertVolumePercent(cue, settings))
     }
 
     fun playTest(context: Context, scenario: CameraSoundTestScenario, settings: CameraSettings) {
@@ -81,7 +81,11 @@ object AlertSoundPlayer {
             CameraSoundTestScenario.OVERSPEED -> CuePattern.OVERSPEED_ALERT
             CameraSoundTestScenario.HAZARD -> CuePattern.HAZARD
         }
-        playPattern(context.applicationContext, pattern, settings)
+        val volumePercent = when (scenario) {
+            CameraSoundTestScenario.HAZARD -> alertVolumePercent(CameraSoundCue.HAZARD, settings)
+            else -> alertVolumePercent(CameraSoundCue.CAMERA_IN_ZONE, settings)
+        }
+        playPattern(context.applicationContext, pattern, settings, volumePercent)
     }
 
     fun cancel() {
@@ -98,8 +102,8 @@ object AlertSoundPlayer {
         appContext: Context,
         pattern: CuePattern,
         settings: CameraSettings,
+        volumePercent: Int,
     ) {
-        val volumePercent = settings.soundVolumePercent.coerceIn(0, 100)
         if (volumePercent <= 0) return
         val token = requestSeq.incrementAndGet()
         val duckMusic = settings.soundDuckMusic
@@ -177,18 +181,41 @@ object AlertSoundPlayer {
         }
     }
 
-    private fun buildAttributes(channel: CameraSoundChannel): AudioAttributes {
-        val builder = AudioAttributes.Builder()
-        if (AlertSoundRouting.audioProfile(channel) == AlertSoundRouting.AudioProfile.VOICE_COMMUNICATION) {
-            builder
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        } else {
-            builder
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+    private fun buildAttributes(channel: CameraSoundChannel): AudioAttributes =
+        AlertAudioPolicy.build(AlertAudioPolicy.specFor(channel))
+
+    private fun requestFocus(audioManager: AudioManager?, attributes: AudioAttributes) {
+        if (audioManager == null) return
+        try {
+            synchronized(lock) {
+                activeAudioManager = audioManager
+                val request = focusRequest ?: AudioFocusRequest.Builder(
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+                    .setAudioAttributes(attributes)
+                    .setWillPauseWhenDucked(false)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                    .also { focusRequest = it }
+                audioManager.requestAudioFocus(request)
+            }
+        } catch (_: Throwable) {
+            // Sound still plays without ducking music.
         }
-        return builder.build()
+    }
+
+    private fun abandonFocus() {
+        try {
+            synchronized(lock) {
+                val audioManager = activeAudioManager ?: return
+                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                focusRequest = null
+                activeAudioManager = null
+            }
+        } catch (_: Throwable) {
+            // Nothing to release.
+        }
     }
 
     private fun buildTrack(
@@ -405,40 +432,6 @@ object AlertSoundPlayer {
             offset += count
         }
         return pcm
-    }
-
-    private fun requestFocus(audioManager: AudioManager?, attributes: AudioAttributes) {
-        if (audioManager == null) return
-        try {
-            synchronized(lock) {
-                activeAudioManager = audioManager
-                val request = focusRequest ?: AudioFocusRequest.Builder(
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                )
-                    .setAudioAttributes(attributes)
-                    .setWillPauseWhenDucked(false)
-                    .setAcceptsDelayedFocusGain(false)
-                    .setOnAudioFocusChangeListener { }
-                    .build()
-                    .also { focusRequest = it }
-                audioManager.requestAudioFocus(request)
-            }
-        } catch (_: Throwable) {
-            // Sound still plays without ducking music.
-        }
-    }
-
-    private fun abandonFocus() {
-        try {
-            synchronized(lock) {
-                val audioManager = activeAudioManager ?: return
-                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-                focusRequest = null
-                activeAudioManager = null
-            }
-        } catch (_: Throwable) {
-            // Nothing to release.
-        }
     }
 
     @Suppress("DEPRECATION")

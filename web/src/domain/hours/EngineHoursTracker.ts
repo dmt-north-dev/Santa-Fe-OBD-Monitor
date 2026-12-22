@@ -78,6 +78,11 @@ export function getActiveTripSeconds(state: EngineHoursState): number {
   return Math.max(0, state.currentTripMaxRunS - state.currentTripBaseRunS);
 }
 
+/** True for the one tick where an open trip was committed and its counters reset to zero. */
+export function didTripClose(prev: EngineHoursState, next: EngineHoursState): boolean {
+  return getActiveTripSeconds(prev) > 0 && getActiveTripSeconds(next) === 0;
+}
+
 /**
  * Persisted state stores monotonic anchors from the previous WebView session.
  * Clearing them on load prevents the new performance.now() origin from being
@@ -142,8 +147,14 @@ export function applyEngineHoursTick(
         lastTickMonoMs: tick.nowMonoMs,
       };
     }
+    const freshTrip =
+      state.currentTripMaxRunS === 0 &&
+      state.currentTripBaseRunS === 0 &&
+      state.currentTripStartMonoMs === null;
     return {
       ...state,
+      // Drop an anchor taken for a trip that never produced engine time.
+      currentTripStartWallMs: freshTrip ? null : state.currentTripStartWallMs,
       lastTickMonoMs: tick.nowMonoMs,
     };
   }
@@ -226,6 +237,15 @@ export function applyEngineHoursTick(
         deltaSec = runS;
       }
     }
+  } else if (
+    currentTripMaxRunS === 0 &&
+    currentTripBaseRunS === 0 &&
+    currentTripStartMonoMs === null &&
+    currentTripStartWallMs === null
+  ) {
+    // Fresh trip before the first 011F sample (slow sweep): anchor it on the first
+    // running tick instead of integrating the preceding ACC pause into the trip.
+    currentTripStartWallMs = nowWallMs;
   } else if (state.lastTickMonoMs !== null) {
     // Fallback when 011F is unavailable (e.g. CC3 bridge): integrate monotonic elapsed into the active trip
     const rawDt = Math.max(0, (tick.nowMonoMs - state.lastTickMonoMs) / 1000);

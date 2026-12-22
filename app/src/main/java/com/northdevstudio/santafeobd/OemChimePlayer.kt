@@ -2,15 +2,14 @@ package com.northdevstudio.santafeobd
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.ToneGenerator
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.northdevstudio.santafeobd.camera.AlertAudioPolicy
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
@@ -21,12 +20,12 @@ import kotlin.math.sin
 
 /**
  * Lightweight soft OEM-style chime synthesizer (pure PCM, no audio assets).
- * Keeps audio focus with transient ducking for the tone duration and releases it right after.
+ * Plays on the media stream without touching audio focus or stream volume, so the
+ * head unit's FM radio keeps running while the chime sounds.
  */
 object OemChimePlayer {
     private const val SAMPLE_RATE = 44100
     private const val FADE_IN_MS = 8
-    private const val FOCUS_RELEASE_DELAY_MS = 500L
     private const val MASTER_GAIN = 0.9
     private const val SUSTAIN_RATIO = 0.5
     private const val RELEASE_DECAY = 1.7
@@ -41,11 +40,6 @@ object OemChimePlayer {
     private val requestSeq = AtomicInteger(0)
 
     private var activeTrack: AudioTrack? = null
-    private var activeAudioManager: AudioManager? = null
-    private var focusRequest: AudioFocusRequest? = null
-    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
-
-    private val abandonFocusRunnable = Runnable { abandonFocus() }
 
     fun play(context: Context, severity: String) {
         val appContext = context.applicationContext
@@ -58,15 +52,10 @@ object OemChimePlayer {
         try {
             executor.execute {
                 try {
-                    synchronized(lock) {
-                        mainHandler.removeCallbacks(abandonFocusRunnable)
-                    }
                     val pcm = synthesize(kind)
                     if (token != requestSeq.get()) return@execute
                     val durationMs = pcm.size * 1000L / SAMPLE_RATE
                     val attributes = buildAttributes()
-                    val audioManager = appContext.getSystemService(AudioManager::class.java)
-                    requestFocus(audioManager, attributes)
                     val track = buildTrack(attributes, pcm)
                     synchronized(lock) { activeTrack = track }
                     track.write(pcm, 0, pcm.size)
@@ -82,9 +71,6 @@ object OemChimePlayer {
                     synchronized(lock) {
                         if (activeTrack === track) activeTrack = null
                     }
-                    if (token == requestSeq.get()) {
-                        mainHandler.postDelayed(abandonFocusRunnable, FOCUS_RELEASE_DELAY_MS)
-                    }
                 } catch (_: Throwable) {
                     synchronized(lock) {
                         activeTrack?.let { releaseTrack(it) }
@@ -92,21 +78,16 @@ object OemChimePlayer {
                     }
                     if (token == requestSeq.get()) {
                         fallbackTone(appContext, kind)
-                        mainHandler.postDelayed(abandonFocusRunnable, 1100L)
                     }
                 }
             }
         } catch (_: Throwable) {
             fallbackTone(appContext, kind)
-            mainHandler.postDelayed(abandonFocusRunnable, 1100L)
         }
     }
 
     private fun buildAttributes(): AudioAttributes =
-        AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
+        AlertAudioPolicy.build(AlertAudioPolicy.mediaSpec())
 
     private fun buildTrack(attributes: AudioAttributes, pcm: ShortArray): AudioTrack {
         val format = AudioFormat.Builder()
@@ -166,59 +147,6 @@ object OemChimePlayer {
             offset += count
         }
         return pcm
-    }
-
-    private fun requestFocus(audioManager: AudioManager?, attributes: AudioAttributes) {
-        if (audioManager == null) return
-        try {
-            synchronized(lock) {
-                activeAudioManager = audioManager
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val request = focusRequest ?: AudioFocusRequest.Builder(
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                    )
-                        .setAudioAttributes(attributes)
-                        .setWillPauseWhenDucked(false)
-                        .setAcceptsDelayedFocusGain(false)
-                        .setOnAudioFocusChangeListener { }
-                        .build()
-                        .also { focusRequest = it }
-                    audioManager.requestAudioFocus(request)
-                } else {
-                    @Suppress("DEPRECATION")
-                    val listener = AudioManager.OnAudioFocusChangeListener { }
-                    legacyFocusListener = listener
-                    @Suppress("DEPRECATION")
-                    audioManager.requestAudioFocus(
-                        listener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-            // Sound still plays without ducking music.
-        }
-    }
-
-    private fun abandonFocus() {
-        try {
-            synchronized(lock) {
-                val audioManager = activeAudioManager ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-                } else {
-                    legacyFocusListener?.let { listener ->
-                        @Suppress("DEPRECATION")
-                        audioManager.abandonAudioFocus(listener)
-                    }
-                }
-                focusRequest = null
-                legacyFocusListener = null
-            }
-        } catch (_: Throwable) {
-            // Nothing to release.
-        }
     }
 
     private fun fallbackTone(context: Context, kind: String) {

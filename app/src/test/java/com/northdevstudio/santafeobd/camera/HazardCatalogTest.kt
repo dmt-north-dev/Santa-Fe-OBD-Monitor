@@ -32,7 +32,8 @@ class HazardCatalogTest {
             62 to "Неровность",
             63 to "Авария",
             64 to "Лежачий полицейский",
-            65 to "Лежачие полицейские",
+            65 to "Лежачий полицейский",
+            66 to "Трамвайный переезд",
             103 to "Проезд без остановки",
             104 to "Скрытый патруль",
             105 to "Мобильная засада",
@@ -54,7 +55,7 @@ class HazardCatalogTest {
             713 to "Электрозарядка",
             714 to "АЗС с зарядкой",
         )
-        assertEquals(42, expected.size)
+        assertEquals(43, expected.size)
         assertEquals(expected.keys, HazardCatalog.hazardTypes)
         expected.forEach { (type, label) ->
             assertTrue("type $type should be hazard", HazardCatalog.isHazard(type))
@@ -113,6 +114,7 @@ class HazardCatalogTest {
             63 to "accident",
             64 to "speed_bump",
             65 to "speed_bump",
+            66 to "tram_crossing",
             103 to "no_stop",
             104 to "hidden_patrol",
             105 to "mobile",

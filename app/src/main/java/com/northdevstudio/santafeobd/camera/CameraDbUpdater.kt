@@ -74,7 +74,7 @@ sealed interface CameraUpdateResult {
 }
 
 /**
- * Manages streaming camera feed downloads (RadarBase `main.json`/`main.json.gz`, `santafe-cameras/v1`),
+ * Manages streaming camera feed downloads (RadarBase `main_extended.json`/`main.json`, `santafe-cameras/v1`),
  * local `.json`/`.json.gz` imports, conditional HTTP caching (`ETag`/`If-Modified-Since`/304),
  * 24h TTL gating, single-flight deduplication, and atomic on-disk persistence
  * (`.tmp -> cameras_v1.bin + .bak + meta.json`) with automatic `.bak` rollback on primary corruption.
@@ -330,13 +330,23 @@ class CameraDbUpdater(
         var currentUrl = targetUrl
         var redirects = 0
         while (true) {
-            val connection = openValidatedConnection(
-                urlStr = currentUrl,
-                ifNoneMatch = ifNoneMatch,
-                ifModifiedSince = ifModifiedSince,
-            )
+            val opened = try {
+                openConnectionWithStatus(
+                    urlStr = currentUrl,
+                    ifNoneMatch = ifNoneMatch,
+                    ifModifiedSince = ifModifiedSince,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                return CameraUpdateResult.Error(
+                    message = t.message ?: t.javaClass.simpleName,
+                    cause = t,
+                )
+            }
+            val connection = opened.first
             try {
-                val status = connection.responseCode
+                val status = opened.second
                 if (status in REDIRECT_STATUS_CODES) {
                     if (redirects >= MAX_REDIRECTS) {
                         return CameraUpdateResult.Error(
@@ -480,6 +490,25 @@ class CameraDbUpdater(
             }
         }
     }
+
+    private suspend fun openConnectionWithStatus(
+        urlStr: String,
+        ifNoneMatch: String?,
+        ifModifiedSince: String?,
+    ): Pair<HttpURLConnection, Int> =
+        CameraFeedRetry.runConnect {
+            val connection = openValidatedConnection(
+                urlStr = urlStr,
+                ifNoneMatch = ifNoneMatch,
+                ifModifiedSince = ifModifiedSince,
+            )
+            try {
+                connection to connection.responseCode
+            } catch (e: IOException) {
+                connection.disconnect()
+                throw e
+            }
+        }
 
     private fun openValidatedConnection(
         urlStr: String,
@@ -718,7 +747,7 @@ class CameraDbUpdater(
         const val META_FILE_NAME = "meta.json"
         private const val META_TMP_FILE_NAME = "meta.json.tmp"
         const val LOCAL_IMPORT_SOURCE = "local://import"
-        const val DEFAULT_RADARBASE_FEED_URL = "https://radarbase.info/export/cache/RU/main.json.gz"
+        const val DEFAULT_RADARBASE_FEED_URL = "https://radarbase.info/export/cache/RU/main_extended.json.gz"
         private const val FEED_SNIFF_BYTES = 1024
         private const val FEED_SNIFF_MARK_LIMIT = 2048
         private const val MIN_CACHED_DB_BYTES = 28L

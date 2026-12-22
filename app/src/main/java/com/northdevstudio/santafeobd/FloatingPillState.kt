@@ -149,6 +149,9 @@ object FloatingPillState {
     @Volatile
     var listener: (() -> Unit)? = null
 
+    @Volatile
+    var onCameraAlertDismissed: (() -> Unit)? = null
+
     val current: FloatingPillPayload
         get() = payload
 
@@ -173,6 +176,13 @@ object FloatingPillState {
         if (cameraAlert == next) return
         cameraAlert = next
         notifyListener()
+    }
+
+    fun dismissCameraAlert(): Boolean {
+        if (!effectiveCameraAlert.active) return false
+        val handler = onCameraAlertDismissed ?: return false
+        handler()
+        return true
     }
 
     private fun notifyListener() {

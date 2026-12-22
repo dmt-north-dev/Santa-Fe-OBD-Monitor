@@ -21,7 +21,7 @@ import { ImmersiveHudOverlay } from './components/ImmersiveHudOverlay';
 import { Sidebar } from './components/Sidebar';
 import { StartupSplashOverlay } from './components/StartupSplashOverlay';
 import { TopBar } from './components/TopBar';
-import { EcuLiveDataContext } from './components/ui/ThermalGauge';
+import { EcuAccStandbyContext, EcuLiveDataContext } from './components/ui/ThermalGauge';
 import type {
   CustomTelemetryFont,
   DashboardSettings,
@@ -42,6 +42,7 @@ import {
   INITIAL_ECU_CONNECTION,
   shouldTriggerStreamStaleWatchdog,
 } from './utils/ecuClient';
+import { installBackgroundTickBridge } from './data/obd/backgroundTick';
 import { getNativeBridgeApi } from './data/transport/NativeBridgeTransport';
 import {
   cssColorToHex,
@@ -123,6 +124,7 @@ import {
 import {
   applyEngineHoursTick,
   createDefaultEngineHoursState,
+  didTripClose,
   resetOilChangeInterval,
   resumeEngineHoursState,
   summarizeEngineHours,
@@ -172,6 +174,7 @@ declare global {
       disconnect: () => void;
     };
     __SANTA_FE_NATIVE_RESUME__?: () => void;
+    __SANTA_FE_BG_TICK__?: () => void;
     __SANTA_FE_FLUSH_HOURS__?: () => void;
     __SANTA_FE_SPLASH_DISMISSED__?: () => void;
     __SANTA_FE_OPEN_TAB__?: (tabId: string) => void;
@@ -377,7 +380,8 @@ export default function App() {
   const committedTelemetryRef = useRef<TelemetryData>(telemetry);
   const lastRootTelemetryCommitAtRef = useRef<number>(0);
   const ecuConnectedRef = useRef<boolean>(false);
-  ecuConnectedRef.current = ecuConnection.status === 'connected';
+  ecuConnectedRef.current =
+    ecuConnection.status === 'connected' && !ecuConnection.isAccStandby;
 
   const [engineHours, setEngineHours] = useState<EngineHoursState>(
     initialHoursBundle.ui,
@@ -430,7 +434,8 @@ export default function App() {
   const resolvedTheme = resolveThemeMode(settings.themeMode, systemPrefersDark);
   const pillHours = Math.round(engineHours.currentHours * 10) / 10;
   const pillLimit = engineHours.limitHours;
-  const isEcuLive = ecuConnection.status === 'connected';
+  const isAccStandby = ecuConnection.status === 'connected' && ecuConnection.isAccStandby;
+  const isEcuLive = ecuConnection.status === 'connected' && !isAccStandby;
   const pillTemps = resolvePillTemps(isEcuLive, telemetry.coolantTempC, telemetry.atfTempC);
   const pillCoolantC = pillTemps.coolantTempC;
   const pillAtfC = pillTemps.atfTempC;
@@ -443,7 +448,7 @@ export default function App() {
         : 'ok';
   const tripRecorder = useTripRecorder({
     store: liveTelemetryStoreRef.current,
-    isEcuLive: ecuConnection.status === 'connected',
+    isEcuLive,
   });
 
   const prevAlertsRef = useRef<{ sig: string; list: ReturnType<typeof computeSystemAlerts> }>({
@@ -452,7 +457,7 @@ export default function App() {
   });
   const activeAlerts = useMemo(() => {
     const next = computeSystemAlerts({
-      isConnected: ecuConnection.status === 'connected',
+      isConnected: isEcuLive,
       telemetry,
       engineHours,
       settings,
@@ -464,7 +469,7 @@ export default function App() {
     }
     prevAlertsRef.current = { sig, list: next };
     return next;
-  }, [ecuConnection.status, telemetry, engineHours, settings, fuelAlertLevel]);
+  }, [isEcuLive, telemetry, engineHours, settings, fuelAlertLevel]);
 
   const tabAlerts = useMemo(() => buildTabAlertMap(activeAlerts), [activeAlerts]);
 
@@ -636,6 +641,11 @@ export default function App() {
     };
   }, [commitTelemetryToRoot]);
 
+  // Native background pump wakes the polling cycle when WebView timers are throttled
+  useEffect(() => {
+    return installBackgroundTickBridge();
+  }, []);
+
   // Native long-press on the pill cycles the content mode; keep React settings in sync
   useEffect(() => {
     const applyPillMode = (rawMode: string) => {
@@ -750,7 +760,8 @@ export default function App() {
 
   const handleConnectionChange = useCallback(
     (nextState: EcuConnectionState) => {
-      ecuConnectedRef.current = nextState.status === 'connected';
+      ecuConnectedRef.current =
+        nextState.status === 'connected' && !nextState.isAccStandby;
       setEcuConnection(nextState);
       if (nextState.status === 'disconnected' || nextState.status === 'error') {
         reportEngineActive(false);
@@ -846,7 +857,10 @@ export default function App() {
       dirtyEngineHoursRef.current = true;
 
       const now = Date.now();
-      if (now - lastHoursUiMirrorAtRef.current >= HOURS_UI_MIRROR_INTERVAL_MS) {
+      if (
+        didTripClose(prev, next) ||
+        now - lastHoursUiMirrorAtRef.current >= HOURS_UI_MIRROR_INTERVAL_MS
+      ) {
         lastHoursUiMirrorAtRef.current = now;
         const mirrored = mirrorTrackerToUiHours(engineHoursRef.current, next);
         engineHoursRef.current = mirrored;
@@ -1781,7 +1795,8 @@ export default function App() {
               onSelectAlertTab={handleSelectTab}
             />
 
-            <EcuLiveDataContext.Provider value={ecuConnection.status === 'connected'}>
+            <EcuLiveDataContext.Provider value={isEcuLive}>
+              <EcuAccStandbyContext.Provider value={isAccStandby}>
               <main
                 data-screen={activeTab === 'custom' ? 'dashboard' : undefined}
                 onPointerDown={handleMainPointerDown}
@@ -1908,6 +1923,7 @@ export default function App() {
                   )}
                 </Suspense>
               </main>
+              </EcuAccStandbyContext.Provider>
             </EcuLiveDataContext.Provider>
           </div>
         </div>

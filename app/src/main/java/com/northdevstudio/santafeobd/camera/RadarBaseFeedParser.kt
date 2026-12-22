@@ -15,7 +15,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 
 /**
- * Streaming parser/converter for the RadarBase/HUD Speed `main.json` feed.
+ * Streaming parser/converter for the RadarBase/HUD Speed `main.json`/`main_extended.json` feeds.
  *
  * Mirrors the conversion rules of the external converter: float32 coordinate deobfuscation
  * keyed by `meta.build`, car/current speed control selection, filtering and validation,
@@ -34,7 +34,10 @@ object RadarBaseFeedParser {
         val host = uri.host?.lowercase() ?: return false
         if (host != "radarbase.info" && host != "dev.radarbase.info") return false
         val path = uri.path?.lowercase() ?: return false
-        return path.endsWith("/main.json") || path.endsWith("/main.json.gz")
+        return path.endsWith("/main.json") ||
+            path.endsWith("/main.json.gz") ||
+            path.endsWith("/main_extended.json") ||
+            path.endsWith("/main_extended.json.gz")
     }
 
     fun looksLikeFeedPrefix(prefix: String): Boolean {

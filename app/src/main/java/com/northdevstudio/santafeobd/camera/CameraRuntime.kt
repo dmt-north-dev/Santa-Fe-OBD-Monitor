@@ -11,9 +11,11 @@ import com.northdevstudio.santafeobd.FloatingPillCameraAlert
 import com.northdevstudio.santafeobd.FloatingPillService
 import com.northdevstudio.santafeobd.FloatingPillState
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.StringWriter
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +24,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 enum class CameraDbSyncState(val wireValue: String) {
     EMPTY("empty"),
@@ -139,15 +143,36 @@ class CameraRuntime(
 
     private val zoneEngine = CameraZoneEngine(CameraDatabase.empty())
     private val soundPolicy = CameraSoundPolicy()
+    private val alertDisplayGate = CameraAlertDisplayGate()
     @Volatile
     private var currentAlert: CameraAlertState = CameraAlertState.INACTIVE
+    @Volatile
+    private var currentAlertVisible: Boolean = false
+    private val cameraAlertDismissListener: () -> Unit = {
+        runOnMain { dismissVisibleCameraAlert() }
+    }
     private var pendingSpeedSampleSet = false
     private var pendingSpeedSampleKmh: Int? = null
     private val evalScheduled = AtomicBoolean(false)
+    private val turbulenceInFlight = AtomicBoolean(false)
+    private var lastTurbulenceAttemptElapsedMs = -TURBULENCE_REFRESH_INTERVAL_MS
 
     val updater = CameraDbUpdater(
         storageDir = File(appContext.filesDir, CAMERA_DB_DIR_NAME),
         defaultFeedUrl = defaultFeedUrl,
+    )
+
+    private val turbulenceClient: TurbulenceRpcClient? = BuildConfig.TURBULENCE_RPC_URL
+        .takeIf { it.isNotBlank() }
+        ?.let { TurbulenceRpcClient(endpoint = it) }
+
+    private val turbulenceManager = TurbulenceBumpManager(
+        store = TurbulenceBumpTileStore(File(appContext.filesDir, TURBULENCE_BUMP_DIR_NAME)),
+        fetchClusters = { bbox ->
+            val client = turbulenceClient ?: throw IOException("Turbulence RPC endpoint is not configured")
+            client.fetchClusters(bbox)
+        },
+        onError = { e -> Log.w(TAG, "Turbulence tile refresh failed: ${e.message}") },
     )
 
     @Volatile
@@ -190,6 +215,7 @@ class CameraRuntime(
             if (started) return
             started = true
         }
+        FloatingPillState.onCameraAlertDismissed = cameraAlertDismissListener
 
         if (settings.enabled) {
             locationTracker.start()
@@ -203,10 +229,11 @@ class CameraRuntime(
         startStaleWatchdog()
 
         scope.launch {
+            withContext(Dispatchers.IO) { turbulenceManager.loadFromDisk() }
             val loaded = updater.loadDatabase()
             if (loaded != null) {
                 loadedDatabase = loaded.database
-                zoneEngine.replaceDatabase(loaded.database)
+                applyZoneDatabase()
                 val meta = loaded.meta
                 updateDbStatus(
                     CameraDbStatusSnapshot(
@@ -220,6 +247,7 @@ class CameraRuntime(
                 )
                 evaluateNow()
             } else {
+                applyZoneDatabase()
                 updateDbStatus(
                     CameraDbStatusSnapshot(
                         state = CameraDbSyncState.EMPTY,
@@ -251,6 +279,11 @@ class CameraRuntime(
         locationTracker.stop()
         soundPolicy.reset()
         AlertSoundPlayer.cancel()
+        if (FloatingPillState.onCameraAlertDismissed === cameraAlertDismissListener) {
+            FloatingPillState.onCameraAlertDismissed = null
+        }
+        alertDisplayGate.reset()
+        currentAlertVisible = false
         FloatingPillState.setCameraAlert(FloatingPillCameraAlert.INACTIVE)
         FloatingPillService.syncCameraLocationState(
             context = appContext,
@@ -311,12 +344,14 @@ class CameraRuntime(
         return CameraStatusJson.encode(gps, db)
     }
 
-    fun currentStateJson(): String =
-        CameraStateJson.encode(
+    fun currentStateJson(): String {
+        val displayAlert = if (currentAlertVisible) currentAlert else CameraAlertState.INACTIVE
+        return CameraStateJson.encode(
             settings,
             currentFeedUrl(),
-            HazardCatalog.webVisibleAlert(currentAlert),
+            HazardCatalog.webVisibleAlert(displayAlert),
         )
+    }
 
     /** Passive ECU 010D speed feed (km/h, null when the frame could not be parsed). */
     fun onSpeedSample(speedKmh: Int?) {
@@ -340,6 +375,8 @@ class CameraRuntime(
                 }
                 zoneEngine.reset()
                 soundPolicy.reset()
+                alertDisplayGate.reset()
+                currentAlertVisible = false
                 AlertSoundPlayer.cancel()
                 currentAlert = CameraAlertState.INACTIVE
             }
@@ -523,18 +560,24 @@ class CameraRuntime(
         val currentSettings = settings
         if (!currentSettings.enabled) {
             soundPolicy.reset()
+            alertDisplayGate.reset()
+            currentAlertVisible = false
             currentAlert = CameraAlertState.INACTIVE
             pushCameraState(force = false)
             return
         }
-        val fix = locationTracker.currentSnapshot().fix
+        val snapshot = locationTracker.currentSnapshot()
+        val fix = snapshot.fix
         if (fix == null) {
             zoneEngine.reset()
             soundPolicy.reset()
+            alertDisplayGate.reset()
+            currentAlertVisible = false
             currentAlert = CameraAlertState.INACTIVE
             pushCameraState(force = false)
             return
         }
+        scheduleTurbulenceRefresh(fix)
         val speedForEval: Int?
         synchronized(stateLock) {
             if (pendingSpeedSampleSet) {
@@ -557,7 +600,57 @@ class CameraRuntime(
         if (cue != CameraSoundCue.NONE) {
             AlertSoundPlayer.playCue(appContext, cue, currentSettings)
         }
+        val gpsSpeedKmh = snapshot.speedMps
+            ?.takeIf { it.isFinite() && it >= 0f }
+            ?.let { (it * 3.6f).roundToInt() }
+        currentAlertVisible = alertDisplayGate.onTick(
+            alertKey = CameraAlertDisplayGate.alertKey(next),
+            speedKmh = speedForEval ?: gpsSpeedKmh,
+            nowMs = nowMs,
+        )
         pushCameraState(force = false)
+    }
+
+    private fun dismissVisibleCameraAlert() {
+        val key = CameraAlertDisplayGate.alertKey(currentAlert) ?: return
+        if (!currentAlertVisible) return
+        alertDisplayGate.dismiss(key)
+        currentAlertVisible = false
+        pushCameraState(force = true)
+    }
+
+    private fun applyZoneDatabase() {
+        val base = loadedDatabase ?: CameraDatabase.empty()
+        zoneEngine.replaceDatabase(CameraDatabaseMerger.merge(base, turbulenceManager.records()))
+    }
+
+    private fun scheduleTurbulenceRefresh(fix: GpsFix) {
+        if (turbulenceClient == null) return
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        synchronized(stateLock) {
+            if (nowElapsedMs - lastTurbulenceAttemptElapsedMs < TURBULENCE_REFRESH_INTERVAL_MS) return
+            if (!turbulenceInFlight.compareAndSet(false, true)) return
+            lastTurbulenceAttemptElapsedMs = nowElapsedMs
+        }
+        val courseDeg = fix.courseDeg?.toDouble()
+        scope.launch {
+            try {
+                val changed = withContext(Dispatchers.IO) {
+                    turbulenceManager.refresh(fix.lat, fix.lng, courseDeg, System.currentTimeMillis())
+                }
+                if (changed && started) {
+                    applyZoneDatabase()
+                    evaluateNow()
+                    pushCameraState(force = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Turbulence refresh failed: ${e.message}", e)
+            } finally {
+                turbulenceInFlight.set(false)
+            }
+        }
     }
 
     private fun startStaleWatchdog() {
@@ -629,7 +722,7 @@ class CameraRuntime(
 
             is CameraUpdateResult.Updated -> {
                 loadedDatabase = result.database
-                zoneEngine.replaceDatabase(result.database)
+                applyZoneDatabase()
                 updateDbStatus(
                     CameraDbStatusSnapshot(
                         state = CameraDbSyncState.READY,
@@ -697,7 +790,7 @@ class CameraRuntime(
 
     private fun pushCameraState(force: Boolean) {
         val currentSettings = settings
-        val alert = currentAlert
+        val alert = if (currentAlertVisible) currentAlert else CameraAlertState.INACTIVE
         FloatingPillState.setCameraAlert(
             FloatingPillCameraAlert.fromAlert(
                 cameraEnabled = currentSettings.enabled,
@@ -739,7 +832,9 @@ class CameraRuntime(
     companion object {
         private const val TAG = "CameraRuntime"
         private const val CAMERA_DB_DIR_NAME = "camera_db"
+        private const val TURBULENCE_BUMP_DIR_NAME = "turbulence_bumps"
         private const val STALE_CHECK_INTERVAL_MS = 2_000L
+        private const val TURBULENCE_REFRESH_INTERVAL_MS = 5_000L
         private const val MIN_WEB_PUSH_INTERVAL_MS = 1_000L
         private const val MAX_ERROR_CHARS = 120
     }

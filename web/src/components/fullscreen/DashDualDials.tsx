@@ -60,7 +60,7 @@ import {
   getGearModeTone,
   getThermalScaleSpec,
 } from '../../utils/telemetry';
-import { EcuLiveDataContext } from '../ui/ThermalGauge';
+import { EcuAccStandbyContext, EcuLiveDataContext } from '../ui/ThermalGauge';
 import { DualThermalArc } from './DualThermalArc';
 import {
   DIAL_VIEWBOX_HEIGHT,
@@ -1308,8 +1308,11 @@ const DashDualDialsView = memo(function DashDualDialsView({
   const uid = useId().replace(/:/g, '');
   const isDark = resolvedTheme === 'dark';
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
   const ecuLiveRef = useRef(isEcuLive);
   ecuLiveRef.current = isEcuLive;
+  const accStandbyRef = useRef(isAccStandby);
+  accStandbyRef.current = isAccStandby;
   const availability = telemetry.availableFields;
   const hasCoolantData =
     isEcuLive &&
@@ -2121,6 +2124,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
       next.settings,
     );
     const nextIsLive = ecuLiveRef.current;
+    const nextIsStandby = accStandbyRef.current;
     const avail = next.telemetry.availableFields;
     const nextHasCoolant =
       nextIsLive &&
@@ -2197,7 +2201,11 @@ const DashDualDialsView = memo(function DashDualDialsView({
     setLiveText(voltageValueRef.current, nextHasVoltage ? nextMetrics.voltageFormatted : '—');
     setLiveText(
       voltageStatusRef.current,
-      nextHasVoltage ? nextMetrics.voltageStatus.label : 'Нет данных',
+      nextHasVoltage
+        ? nextMetrics.voltageStatus.label
+        : nextIsStandby
+          ? '—'
+          : 'Нет данных',
     );
     setLiveText(hoursValueRef.current, nextMetrics.engineHoursFormatted);
 
@@ -2242,21 +2250,21 @@ const DashDualDialsView = memo(function DashDualDialsView({
       setLiveAttr(
         speedDialBoxRef.current,
         'aria-label',
-        `Спидометр ${nextMetrics.speedKmh} км/ч, температура ОЖ ${nextHasCoolant ? `${nextMetrics.coolantTempC} °C` : 'нет данных'}`,
+        `Спидометр ${nextMetrics.speedKmh} км/ч, температура ОЖ ${nextHasCoolant ? `${nextMetrics.coolantTempC} °C` : nextIsStandby ? '—' : 'нет данных'}`,
       );
       setLiveAttr(
         rpmDialBoxRef.current,
         'aria-label',
-        `Тахометр ${nextMetrics.rpm} об/мин, температура АКПП ${nextHasAtf ? `${nextMetrics.atfTempC} °C` : 'нет данных'}`,
+        `Тахометр ${nextMetrics.rpm} об/мин, температура АКПП ${nextHasAtf ? `${nextMetrics.atfTempC} °C` : nextIsStandby ? '—' : 'нет данных'}`,
       );
     }
-    if (Number.isFinite(next.telemetry.coolantTempC)) {
+    if (nextHasCoolant && Number.isFinite(next.telemetry.coolantTempC)) {
       coolantHandleRef.current?.setTarget(
         next.telemetry.coolantTempC,
         nextMetrics.coolantTempC,
       );
     }
-    if (Number.isFinite(next.telemetry.atfTempC)) {
+    if (nextHasAtf && Number.isFinite(next.telemetry.atfTempC)) {
       atfHandleRef.current?.setTarget(next.telemetry.atfTempC, nextMetrics.atfTempC);
     }
     if (
@@ -2301,7 +2309,9 @@ const DashDualDialsView = memo(function DashDualDialsView({
 
   const voltageStatusLabel = hasVoltageData
     ? metrics.voltageStatus.label
-    : 'Нет данных';
+    : isAccStandby
+      ? '—'
+      : 'Нет данных';
 
   const activeSelectorIndex = hasSelectorData
     ? SELECTORS.indexOf(telemetry.selector)
@@ -2355,7 +2365,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
         <div
           ref={speedDialBoxRef}
           role="img"
-          aria-label={`Спидометр ${metrics.speedKmh} км/ч, температура ОЖ ${hasCoolantData ? `${metrics.coolantTempC} °C` : 'нет данных'}`}
+          aria-label={`Спидометр ${metrics.speedKmh} км/ч, температура ОЖ ${hasCoolantData ? `${metrics.coolantTempC} °C` : isAccStandby ? '—' : 'нет данных'}`}
           className="relative flex h-full max-h-[680px] w-full max-w-[680px] min-w-0 items-center justify-center"
         >
           <div
@@ -3084,7 +3094,7 @@ const DashDualDialsView = memo(function DashDualDialsView({
         <div
           ref={rpmDialBoxRef}
           role="img"
-          aria-label={`Тахометр ${metrics.rpm} об/мин, температура АКПП ${hasAtfData ? `${metrics.atfTempC} °C` : 'нет данных'}`}
+          aria-label={`Тахометр ${metrics.rpm} об/мин, температура АКПП ${hasAtfData ? `${metrics.atfTempC} °C` : isAccStandby ? '—' : 'нет данных'}`}
           className="relative flex h-full max-h-[680px] w-full max-w-[680px] min-w-0 items-center justify-center"
         >
           <div

@@ -20,7 +20,7 @@ import { OverspeedCardFill } from './ui/OverspeedCardFill';
 import { RpmTachometer } from './ui/RpmTachometer';
 import { SpeedometerCard } from './ui/SpeedometerCard';
 import { StatusTag } from './ui/StatusTag';
-import { EcuLiveDataContext, ThermalGauge } from './ui/ThermalGauge';
+import { EcuAccStandbyContext, EcuLiveDataContext, ThermalGauge } from './ui/ThermalGauge';
 
 interface HomeScreenProps {
   telemetry: TelemetryData;
@@ -36,15 +36,18 @@ export function HomeScreen({
   cameraExcessKmh = 0,
 }: HomeScreenProps) {
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
+  const emptyLabel = isAccStandby ? '—' : 'Нет данных';
   const hasCoolantData = isEcuLive && Number.isFinite(telemetry.coolantTempC);
   const hasAtfData = isEcuLive && Number.isFinite(telemetry.atfTempC);
+  const hasSelectorData = isEcuLive;
   const coolantStatus = hasCoolantData
     ? getCoolantStatus(telemetry.coolantTempC, settings.coolantWarnC)
-    : { level: 'normal' as const, label: 'Нет данных' };
+    : { level: 'normal' as const, label: emptyLabel };
   const atfStatus = hasAtfData
     ? getAtfStatus(telemetry.atfTempC, settings.atfWarnC)
-    : { level: 'normal' as const, label: 'Нет данных' };
-  const gearTone = getGearModeTone(telemetry.selector);
+    : { level: 'normal' as const, label: emptyLabel };
+  const gearTone = hasSelectorData ? getGearModeTone(telemetry.selector) : null;
 
   const speedNumClass =
     settings.scalePreset === 'large'
@@ -104,17 +107,25 @@ export function HomeScreen({
         <DashboardCard
           icon={<SlidersHorizontal className="h-4 w-4" />}
           title="ПЕРЕДАЧА"
-          alertLevel={telemetry.selector === 'R' ? 'critical' : undefined}
+          alertLevel={hasSelectorData && telemetry.selector === 'R' ? 'critical' : undefined}
           headerRight={
             <span
               className="font-telemetry inline-flex h-5 min-w-[22px] items-center justify-center rounded-md border px-1.5 text-[11px] font-bold leading-none transition-colors"
-              style={{
-                borderColor: gearTone.borderColor,
-                backgroundColor: gearTone.softBg,
-                color: gearTone.colorVar,
-              }}
+              style={
+                gearTone
+                  ? {
+                      borderColor: gearTone.borderColor,
+                      backgroundColor: gearTone.softBg,
+                      color: gearTone.colorVar,
+                    }
+                  : {
+                      borderColor: 'var(--border-divider)',
+                      backgroundColor: 'var(--bg-card-recessed)',
+                      color: 'var(--text-muted)',
+                    }
+              }
             >
-              {telemetry.selector}
+              {hasSelectorData ? telemetry.selector : '—'}
             </span>
           }
           bodyClassName="pt-2 pb-2"
@@ -122,6 +133,7 @@ export function HomeScreen({
           <GearIndicator
             selector={telemetry.selector}
             gear={telemetry.gear}
+            hasData={hasSelectorData}
             glow={settings.rpmGlow}
             numberClassName={speedNumClass}
           />

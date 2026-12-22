@@ -19,6 +19,8 @@ import type { ThermalFluidKind } from '../../utils/thermalChart';
  * readings when the adapter is disconnected or stale.
  */
 export const EcuLiveDataContext = createContext<boolean | null>(null);
+/** True while the adapter answers but the ECU is asleep (ACC standby) and frozen values must show as «—». */
+export const EcuAccStandbyContext = createContext<boolean | null>(null);
 
 interface ThermalGaugeProps {
   kind: 'coolant' | 'atf' | 'oil';
@@ -57,6 +59,7 @@ function ColumnTrendGauge({
   hasData: boolean;
 }) {
   const uid = useId().replace(/:/g, '');
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
   const zoneGradId = `${uid}-zone`;
   const critZoneGradId = `${uid}-crit-zone`;
   const dropLineGradId = `${uid}-drop`;
@@ -659,7 +662,7 @@ function ColumnTrendGauge({
               °C
             </span>
           </div>
-          {!hasData && (
+          {!hasData && !isAccStandby && (
             <span className="mt-1 rounded-full border border-[var(--border-divider)] bg-[var(--bg-card)]/90 px-2.5 py-0.5 text-[11px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
               Нет данных
             </span>

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   getCameraSoundPreviewPattern,
   playCameraSoundPreview,
+  previewVolumePercent,
 } from './cameraSoundPreview';
 
 describe('cameraSoundPreview', () => {
@@ -93,6 +94,15 @@ describe('cameraSoundPreview', () => {
     expect(events.filter(([kind]) => kind === 'start')).toHaveLength(4);
     expect(events.filter(([kind]) => kind === 'stop')).toHaveLength(4);
     expect(closed).toBe(false);
-    expect(gains[0]?.gain.value).toBeCloseTo(0.9 * 0.7);
+    expect(gains[0]?.gain.value).toBeCloseTo(0.9 * 0.9);
+  });
+
+  it('boosts hazard preview volume above the shared level and clamps at 100', () => {
+    expect(previewVolumePercent('hazard', 70)).toBe(90);
+    expect(previewVolumePercent('hazard', 90)).toBe(100);
+    expect(previewVolumePercent('hazard', 0)).toBe(0);
+    expect(previewVolumePercent('test', 70)).toBe(70);
+    expect(previewVolumePercent('camera_in_zone', 70)).toBe(70);
+    expect(previewVolumePercent('overspeed', 70)).toBe(70);
   });
 });

@@ -90,6 +90,15 @@ class RadarBaseFeedParserTest {
         assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://radarbase.info/export/cache/RU/main.json.gz"))
         assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://dev.radarbase.info/export/cache/UA/main.json"))
         assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://dev.radarbase.info/export/cache/UA/main.json.gz"))
+        assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://radarbase.info/export/cache/RU/main_extended.json"))
+        assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://radarbase.info/export/cache/RU/main_extended.json.gz"))
+        assertTrue(RadarBaseFeedParser.matchesFeedUrl("https://dev.radarbase.info/export/cache/UA/main_extended.json.gz"))
+        assertFalse(RadarBaseFeedParser.matchesFeedUrl("https://example.com/export/cache/RU/main_extended.json"))
+        assertFalse(RadarBaseFeedParser.matchesFeedUrl("https://radarbase.info/export/cache/RU/extended.json"))
+        assertEquals(
+            "https://radarbase.info/export/cache/RU/main_extended.json.gz",
+            CameraDbUpdater.DEFAULT_RADARBASE_FEED_URL,
+        )
         assertFalse(RadarBaseFeedParser.matchesFeedUrl("https://example.com/export/cache/RU/main.json"))
         assertFalse(RadarBaseFeedParser.matchesFeedUrl("https://radarbase.info/export/cache/RU/other.json"))
 

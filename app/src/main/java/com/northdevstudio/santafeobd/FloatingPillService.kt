@@ -344,8 +344,12 @@ class FloatingPillService : Service() {
                 if (wasDragging) {
                     persistPosition(params.x, params.y)
                 } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    view.performClick()
-                    openMainActivity()
+                    if (dismissCameraAlertOnTap()) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    } else {
+                        view.performClick()
+                        openMainActivity()
+                    }
                 }
                 return true
             }
@@ -479,6 +483,13 @@ class FloatingPillService : Service() {
         overlayView = null
         layoutParams = null
         windowManager = null
+    }
+
+    private fun dismissCameraAlertOnTap(): Boolean {
+        val current = FloatingPillState.current
+        if (hasAlert(current)) return false
+        if (!FloatingPillState.effectiveCameraAlert.active) return false
+        return FloatingPillState.dismissCameraAlert()
     }
 
     private fun openMainActivity() {

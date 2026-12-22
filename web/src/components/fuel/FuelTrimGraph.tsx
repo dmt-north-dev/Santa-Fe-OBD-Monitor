@@ -8,6 +8,7 @@ export interface FuelTrimGraphProps {
   isLight: boolean;
   glowEnabled: boolean;
   ariaLabel: string;
+  emptyLabel?: string;
 }
 
 export function getTrimGraphYMax(history: readonly number[]): number {
@@ -92,6 +93,7 @@ function drawTrimGraph(
   isLight: boolean,
   glowEnabled: boolean,
   telemetryFont: string,
+  emptyLabel: string,
 ): void {
   const padL = 33;
   const padR = 10;
@@ -204,7 +206,7 @@ function drawTrimGraph(
     ctx.font = '600 11.5px Inter, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Нет данных ЭБУ', padL + plotW / 2, padT + plotH / 2);
+    ctx.fillText(emptyLabel, padL + plotW / 2, padT + plotH / 2);
     return;
   }
 
@@ -303,6 +305,7 @@ export const FuelTrimGraph = memo(function FuelTrimGraph({
   isLight,
   glowEnabled,
   ariaLabel,
+  emptyLabel = 'Нет данных ЭБУ',
 }: FuelTrimGraphProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -337,10 +340,11 @@ export const FuelTrimGraph = memo(function FuelTrimGraph({
         isLight,
         glowEnabled,
         telemetryFont,
+        emptyLabel,
       );
     };
     renderRef.current();
-  }, [history, accentLevel, isLight, glowEnabled]);
+  }, [history, accentLevel, isLight, glowEnabled, emptyLabel]);
 
   useEffect(() => {
     const wrap = wrapRef.current;

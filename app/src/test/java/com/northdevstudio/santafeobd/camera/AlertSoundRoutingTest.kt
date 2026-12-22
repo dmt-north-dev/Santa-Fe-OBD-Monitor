@@ -1,5 +1,7 @@
 package com.northdevstudio.santafeobd.camera
 
+import android.media.AudioAttributes
+import android.media.AudioManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,19 +10,25 @@ import org.junit.Test
 class AlertSoundRoutingTest {
 
     @Test
-    fun `bluetooth channel uses voice communication attributes while main and speaker stay sonification`() {
-        assertEquals(
-            AlertSoundRouting.AudioProfile.VOICE_COMMUNICATION,
-            AlertSoundRouting.audioProfile(CameraSoundChannel.BLUETOOTH),
-        )
-        assertEquals(
-            AlertSoundRouting.AudioProfile.SONIFICATION,
-            AlertSoundRouting.audioProfile(CameraSoundChannel.MAIN),
-        )
-        assertEquals(
-            AlertSoundRouting.AudioProfile.SONIFICATION,
-            AlertSoundRouting.audioProfile(CameraSoundChannel.SPEAKER),
-        )
+    fun `main and speaker alerts use media attributes like the head unit player so radio keeps playing`() {
+        val expectedMedia = AlertAudioPolicy.mediaSpec()
+        assertEquals(expectedMedia, AlertAudioPolicy.specFor(CameraSoundChannel.MAIN))
+        assertEquals(expectedMedia, AlertAudioPolicy.specFor(CameraSoundChannel.SPEAKER))
+        assertEquals(AudioAttributes.USAGE_MEDIA, expectedMedia.usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_MUSIC, expectedMedia.contentType)
+        assertEquals(AudioManager.STREAM_MUSIC, expectedMedia.legacyStreamType)
+        assertEquals(1, expectedMedia.usage)
+        assertEquals(2, expectedMedia.contentType)
+        assertEquals(3, expectedMedia.legacyStreamType)
+    }
+
+    @Test
+    fun `bluetooth channel uses voice communication attributes`() {
+        val expectedVoice = AlertAudioPolicy.voiceSpec()
+        assertEquals(expectedVoice, AlertAudioPolicy.specFor(CameraSoundChannel.BLUETOOTH))
+        assertEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION, expectedVoice.usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_SPEECH, expectedVoice.contentType)
+        assertEquals(AudioManager.STREAM_VOICE_CALL, expectedVoice.legacyStreamType)
     }
 
     @Test

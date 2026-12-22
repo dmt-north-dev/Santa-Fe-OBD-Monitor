@@ -1,4 +1,4 @@
-import { memo, useId, useMemo } from 'react';
+import { memo, useContext, useId, useMemo } from 'react';
 import { Thermometer } from 'lucide-react';
 import {
   rgbToCss,
@@ -10,6 +10,7 @@ import {
   toAlertLevel,
 } from '../../utils/telemetry';
 import { StatusTag } from '../ui/StatusTag';
+import { EcuAccStandbyContext } from '../ui/ThermalGauge';
 import {
   ATF_MAJOR_LABELS,
   ATF_SCALE_MAX_C,
@@ -57,6 +58,7 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
 }: AtfTemperatureCardProps) {
   const uid = useId().replace(/:/g, '');
   const id = (name: string) => `tx-atf-${uid}-${name}`;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
 
   const isLive = hasData && Number.isFinite(atfTempC);
   const safeAtfTemp = isLive ? atfTempC : 0;
@@ -107,7 +109,9 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
 
   const zoneDescriptor = isLive
     ? getAtfZoneDescriptor(displayTempC, atfStatus.level)
-    : 'Нет данных ЭБУ';
+    : isAccStandby
+      ? '—'
+      : 'Нет данных ЭБУ';
 
   // Center Zone: 15-minute live ATF dynamics chart (SVG viewBox 0 0 380 180)
   // Default 0..120 °C keeps normal 70–95 °C variation clear; auto-expands to 150 °C above 110 °C
@@ -199,7 +203,7 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
 
         <StatusTag
           level={isLive ? atfStatus.level : 'neutral'}
-          label={isLive ? atfStatus.label : 'Нет данных'}
+          label={isLive ? atfStatus.label : isAccStandby ? '—' : 'Нет данных'}
           icon={isLive ? 'auto' : 'none'}
         />
       </header>
@@ -299,7 +303,9 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
               aria-label={
                 isLive
                   ? `Шкала температуры ATF: ${displayTempC} °C`
-                  : 'Шкала температуры ATF: нет данных'
+                  : isAccStandby
+                    ? 'Шкала температуры ATF: —'
+                    : 'Шкала температуры ATF: нет данных'
               }
               aria-valuemin={ATF_SCALE_MIN_C}
               aria-valuemax={ATF_SCALE_MAX_C}
@@ -748,7 +754,7 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
                 fill={isDark ? '#64748b' : '#64748b'}
                 opacity="0.85"
               >
-                Нет данных
+                {isAccStandby ? '—' : 'Нет данных'}
               </text>
             )}
           </svg>

@@ -25,6 +25,10 @@ android {
         .trim()
         .replace("\\", "\\\\")
         .replace("\"", "\\\"")
+    val turbulenceRpcUrl = localProps.getProperty("turbulence.rpc.url", "")
+        .trim()
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
 
     defaultConfig {
         applicationId = "com.northdevstudio.santafeobd"
@@ -34,6 +38,7 @@ android {
         versionName = "1.0.1"
 
         buildConfigField("String", "DEFAULT_CAMERA_FEED_URL", "\"$defaultCameraFeedUrl\"")
+        buildConfigField("String", "TURBULENCE_RPC_URL", "\"$turbulenceRpcUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

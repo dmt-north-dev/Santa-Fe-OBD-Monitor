@@ -6,6 +6,7 @@ interface SelectorCardProps {
   pidSuffix: string;
   isDark: boolean;
   glowEnabled: boolean;
+  hasData?: boolean;
 }
 
 const SELECTORS: GearSelector[] = ['P', 'R', 'N', 'D'];
@@ -22,11 +23,15 @@ export const SelectorCard = memo(function SelectorCard({
   pidSuffix,
   isDark,
   glowEnabled,
+  hasData = true,
 }: SelectorCardProps) {
-  const activeIndex = Math.max(0, SELECTORS.indexOf(selector));
+  const activeIndex = hasData ? Math.max(0, SELECTORS.indexOf(selector)) : -1;
 
-  const modeAccent =
-    selector === 'R'
+  const modeAccent = !hasData
+    ? isDark
+      ? '#64748b'
+      : '#94a3b8'
+    : selector === 'R'
       ? isDark
         ? '#f97316'
         : '#dc2626'
@@ -36,8 +41,11 @@ export const SelectorCard = memo(function SelectorCard({
           ? '#94a3b8'
           : '#475569';
 
-  const modeSoftFill =
-    selector === 'R'
+  const modeSoftFill = !hasData
+    ? isDark
+      ? 'linear-gradient(180deg, rgba(100, 116, 139, 0.2) 0%, rgba(51, 65, 85, 0.12) 100%)'
+      : 'linear-gradient(180deg, rgba(248, 250, 252, 0.98) 0%, rgba(226, 232, 240, 0.85) 100%)'
+    : selector === 'R'
       ? isDark
         ? 'linear-gradient(180deg, rgba(249, 115, 22, 0.28) 0%, rgba(185, 28, 28, 0.16) 100%)'
         : 'linear-gradient(180deg, rgba(254, 226, 226, 0.95) 0%, rgba(254, 202, 202, 0.72) 100%)'
@@ -49,7 +57,7 @@ export const SelectorCard = memo(function SelectorCard({
           ? 'linear-gradient(180deg, rgba(148, 163, 184, 0.24) 0%, rgba(71, 85, 105, 0.14) 100%)'
           : 'linear-gradient(180deg, rgba(248, 250, 252, 0.98) 0%, rgba(226, 232, 240, 0.85) 100%)';
 
-  const isPowerFlowing = selector === 'D' || selector === 'R';
+  const isPowerFlowing = hasData && (selector === 'D' || selector === 'R');
   const drivetrainColor = isPowerFlowing
     ? modeAccent
     : isDark
@@ -129,6 +137,7 @@ export const SelectorCard = memo(function SelectorCard({
                   className="relative grid grid-cols-4"
                 >
                   {/* Smooth GPU-sliding illuminated 3D glass capsule */}
+                  {hasData && (
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-y-0 left-0 w-1/4 p-[3px] transition-transform duration-250 ease-[cubic-bezier(0.16,1,0.3,1)]"
@@ -159,10 +168,11 @@ export const SelectorCard = memo(function SelectorCard({
                       />
                     </div>
                   </div>
+                  )}
 
                   {/* Read-only P R N D selector indicators from ECU (7E1 · 21A0[22]) */}
                   {SELECTORS.map((mode) => {
-                    const isActive = selector === mode;
+                    const isActive = hasData && selector === mode;
                     return (
                       <div
                         key={mode}
@@ -208,7 +218,7 @@ export const SelectorCard = memo(function SelectorCard({
                 }}
               />
               <span className="truncate text-[12px] font-bold tracking-[0.04em] text-[var(--text-primary)]">
-                {MODE_HEADLINE[selector]}
+                {hasData ? MODE_HEADLINE[selector] : '—'}
               </span>
             </div>
           </div>
@@ -368,13 +378,13 @@ export const SelectorCard = memo(function SelectorCard({
               cy="27"
               r="2.2"
               fill={
-                selector === 'P'
+                !hasData || selector === 'P'
                   ? isDark
                     ? '#94a3b8'
                     : '#475569'
                   : drivetrainColor
               }
-              opacity={selector === 'N' ? 0.35 : 0.95}
+              opacity={!hasData || selector === 'N' ? 0.35 : 0.95}
             />
             {/* Rear differential node */}
             <rect

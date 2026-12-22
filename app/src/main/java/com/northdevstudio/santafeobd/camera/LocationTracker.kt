@@ -39,6 +39,7 @@ data class GpsSnapshot(
     val isStale: Boolean,
     val isPoorAccuracy: Boolean,
     val fixAgeMs: Long?,
+    val speedMps: Float? = null,
 )
 
 interface LocationSource {
@@ -76,6 +77,7 @@ class LocationTracker(
     private var listeningWithFine = false
     private var lastFix: GpsFix? = null
     private var lastProvider: String? = null
+    private var lastSpeedMps: Float? = null
     private var satelliteStats: GnssSatelliteStats? = null
     private var lastNotifiedStatusKey: StatusChangeKey? = null
 
@@ -181,6 +183,7 @@ class LocationTracker(
         if (clearFix) {
             lastFix = null
             lastProvider = null
+            lastSpeedMps = null
         }
     }
 
@@ -229,6 +232,11 @@ class LocationTracker(
 
             lastFix = newFix
             lastProvider = normalizedProvider
+            lastSpeedMps = if (sample.hasSpeed && sample.speedMps.isFinite() && sample.speedMps >= 0f) {
+                sample.speedMps
+            } else {
+                null
+            }
             accepted = true
             snapshotToEmit = computeSnapshotIfChangedLocked(nowElapsedMs)
         }
@@ -291,6 +299,7 @@ class LocationTracker(
             isStale = isStale,
             isPoorAccuracy = isPoorAccuracy,
             fixAgeMs = fixAgeMs,
+            speedMps = if (hasPerm && fix != null && !isStale) lastSpeedMps else null,
         )
     }
 

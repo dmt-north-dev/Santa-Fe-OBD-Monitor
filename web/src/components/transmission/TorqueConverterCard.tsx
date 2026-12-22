@@ -1,5 +1,6 @@
-import { useId, useMemo } from 'react';
+import { useContext, useId, useMemo } from 'react';
 import { Lock, Unlock } from 'lucide-react';
+import { EcuAccStandbyContext } from '../ui/ThermalGauge';
 import {
   buildTrailArcSegments,
   computeScaleProximity,
@@ -72,6 +73,7 @@ export function TorqueConverterCard({
 }: TorqueConverterCardProps) {
   const uid = useId().replace(/:/g, '');
   const id = (name: string) => `tx-tcc-${uid}-${name}`;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
 
   const isLive = hasData && Number.isFinite(tccSlipRpm);
   const clampedTarget = isLive ? Math.max(0, Math.min(SLIP_MAX, tccSlipRpm)) : 0;
@@ -302,7 +304,13 @@ export function TorqueConverterCard({
               <Unlock className="h-3 w-3 shrink-0" aria-hidden="true" />
             ))}
           <span>
-            {!isLive ? 'Нет данных ЭБУ' : tccLocked ? 'ЗАБЛОК.' : 'РАЗБЛОК.'}
+            {!isLive
+              ? isAccStandby
+                ? '—'
+                : 'Нет данных ЭБУ'
+              : tccLocked
+                ? 'ЗАБЛОК.'
+                : 'РАЗБЛОК.'}
           </span>
         </span>
       </header>
@@ -319,7 +327,9 @@ export function TorqueConverterCard({
             aria-label={
               isLive
                 ? `Проскальзывание ГДТ: ${tccSlipRpm} об/мин, ${tccLocked ? 'заблокирован' : 'разблокирован'}`
-                : 'Проскальзывание ГДТ: нет данных ЭБУ'
+                : isAccStandby
+                  ? 'Проскальзывание ГДТ: —'
+                  : 'Проскальзывание ГДТ: нет данных ЭБУ'
             }
           >
             <defs>
@@ -877,7 +887,7 @@ export function TorqueConverterCard({
                   fill={isDark ? '#64748b' : '#64748b'}
                   opacity="0.85"
                 >
-                  Нет данных
+                  {isAccStandby ? '—' : 'Нет данных'}
                 </text>
               )}
             </svg>

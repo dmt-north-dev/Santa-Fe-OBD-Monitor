@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyEngineHoursTick,
   createDefaultEngineHoursState,
+  didTripClose,
   resetOilChangeInterval,
   resumeEngineHoursState,
   summarizeEngineHours,
@@ -265,6 +266,135 @@ describe("EngineHoursTracker", () => {
       nowWallMs: 1_120_000,
     });
     expect(summarizeEngineHours(next).totalSeconds).toBe(120);
+  });
+
+  it("does not count the ACC pause as engine time when the first post-restart ticks lack 011F yet", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 1500,
+      speedKmh: 60,
+      coolantTempC: 85,
+      runTimeSec: 600,
+      nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
+    });
+    state = applyEngineHoursTick(state, {
+      rpm: 0,
+      speedKmh: 0,
+      coolantTempC: null,
+      runTimeSec: 0,
+      nowMonoMs: 1_200_000,
+      nowWallMs: 1_200_000,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBe(600);
+
+    // Engine restarts; running ticks arrive before the slow 011F sweep
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: null,
+      nowMonoMs: 1_204_600,
+      nowWallMs: 1_204_600,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBe(600);
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: null,
+      nowMonoMs: 1_205_100,
+      nowWallMs: 1_205_100,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBeCloseTo(600.5, 6);
+
+    // Fresh 011F: 3 s since engine start, replacing the fallback estimate
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: 3,
+      nowMonoMs: 1_205_600,
+      nowWallMs: 1_205_600,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBe(603);
+  });
+
+  it("does not anchor or credit an ACC pause when a lone fallback running tick is followed by engine stop", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: null,
+      nowMonoMs: 10_000,
+      nowWallMs: 10_000_000,
+    });
+    state = applyEngineHoursTick(state, {
+      rpm: 0,
+      speedKmh: 0,
+      coolantTempC: null,
+      runTimeSec: null,
+      nowMonoMs: 14_000,
+      nowWallMs: 10_004_000,
+    });
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: null,
+      nowMonoMs: 20_000,
+      nowWallMs: 10_010_000,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBe(0);
+    state = applyEngineHoursTick(state, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: null,
+      nowMonoMs: 22_000,
+      nowWallMs: 10_012_000,
+    });
+    expect(summarizeEngineHours(state).totalSeconds).toBe(2);
+  });
+
+  it("flags the tick that closes an active trip so the UI mirror can flush immediately", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 1500,
+      speedKmh: 60,
+      coolantTempC: 85,
+      runTimeSec: 600,
+      nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
+    });
+    const closed = applyEngineHoursTick(state, {
+      rpm: 0,
+      speedKmh: 0,
+      coolantTempC: null,
+      runTimeSec: 0,
+      nowMonoMs: 1_000_000,
+      nowWallMs: 1_200_000,
+    });
+    expect(didTripClose(state, closed)).toBe(true);
+    const stillAcc = applyEngineHoursTick(closed, {
+      rpm: 0,
+      speedKmh: 0,
+      coolantTempC: null,
+      runTimeSec: 0,
+      nowMonoMs: 1_004_000,
+      nowWallMs: 1_204_000,
+    });
+    expect(didTripClose(closed, stillAcc)).toBe(false);
+    const nextRun = applyEngineHoursTick(stillAcc, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 50,
+      runTimeSec: 30,
+      nowMonoMs: 1_100_000,
+      nowWallMs: 1_300_000,
+    });
+    expect(didTripClose(stillAcc, nextRun)).toBe(false);
   });
 
   it("accumulates bridge fallback (runTimeSec: null) into the active trip, not committed twice", () => {

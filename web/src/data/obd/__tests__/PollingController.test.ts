@@ -15,6 +15,7 @@ class ScriptedTransport implements ObdTransport {
     ltftByte: 0x80,
     fuelStatusByte: 0x02,
     iatByte: 0x44,
+    runTimeSec: 10,
   };
   public noDataPids = new Set<string>();
   public engineOff = false;
@@ -91,7 +92,9 @@ class ScriptedTransport implements ObdTransport {
       return "7E8 03 41 05 82 00 00 00 00>";
     }
     if (cmd === "011F") {
-      return "7E8 04 41 1F 00 0A 00 00 00>";
+      const hi = ((this.state.runTimeSec >> 8) & 0xff).toString(16).toUpperCase().padStart(2, "0");
+      const lo = (this.state.runTimeSec & 0xff).toString(16).toUpperCase().padStart(2, "0");
+      return `7E8 04 41 1F ${hi} ${lo} 00 00 00>`;
     }
     if (cmd === "0142") {
       const mv = Math.round(this.state.ecuVoltageV * 1000);
@@ -254,6 +257,89 @@ describe("PollingController", () => {
 
     await vi.advanceTimersByTimeAsync(700);
     expect(ticks.length).toBeGreaterThan(ticksInStandby);
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("does not declare ACC standby or emit an rpm 0 tick on a single transient engine PID error", async () => {
+    vi.useFakeTimers();
+    const transport = new ScriptedTransport();
+    transport.state.runTimeSec = 600;
+    const elm = new Elm327Client(() => transport);
+    const ticks: Array<{ rpm: number | null; runTimeSec: number | null }> = [];
+    const standbyStates: boolean[] = [];
+    const controller = new PollingController(
+      () => transport,
+      elm,
+      {
+        baudRate: 38400,
+        enableEcoPids: false,
+        tcuConfig: DEFAULT_TCU_CONFIG,
+      },
+      (tick) => ticks.push(tick),
+    );
+    controller.subscribeTelemetry((state) => standbyStates.push(state.isAccStandby));
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(controller.getTelemetrySnapshot().runTimeSec).toBe(600);
+    const tickCountBefore = ticks.length;
+
+    transport.noDataPids.add("010C");
+    await vi.advanceTimersByTimeAsync(40);
+    transport.noDataPids.delete("010C");
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(standbyStates.some(Boolean)).toBe(false);
+    expect(controller.getTelemetrySnapshot().isAccStandby).toBe(false);
+    expect(controller.getTelemetrySnapshot().connectionState.kind).toBe("Connected");
+    expect(ticks.length).toBeGreaterThan(tickCountBefore);
+    expect(ticks.some((tick) => tick.rpm === 0 || tick.runTimeSec === 0)).toBe(false);
+    expect(controller.getTelemetrySnapshot().runTimeSec).toBe(600);
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("clears stale 011F run time during ACC standby and never replays the previous trip after restart", async () => {
+    vi.useFakeTimers();
+    const transport = new ScriptedTransport();
+    transport.state.runTimeSec = 600;
+    const elm = new Elm327Client(() => transport);
+    const ticks: Array<{ rpm: number | null; runTimeSec: number | null }> = [];
+    const controller = new PollingController(
+      () => transport,
+      elm,
+      {
+        baudRate: 38400,
+        enableEcoPids: false,
+        tcuConfig: DEFAULT_TCU_CONFIG,
+      },
+      (tick) => ticks.push(tick),
+    );
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(controller.getTelemetrySnapshot().runTimeSec).toBe(600);
+
+    // Engine stopped, music playing on ACC for 8 minutes; ECU 011F is gone
+    transport.engineOff = true;
+    transport.state.runTimeSec = 2;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(controller.getTelemetrySnapshot().isAccStandby).toBe(true);
+    expect(controller.getTelemetrySnapshot().runTimeSec).toBeNull();
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+
+    // Engine restarts: the first ticks before a fresh 011F poll must not carry 600s
+    ticks.length = 0;
+    transport.engineOff = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    const runningTicks = ticks.filter((tick) => tick.rpm !== null && tick.rpm >= 300);
+    expect(runningTicks.length).toBeGreaterThan(0);
+    runningTicks.forEach((tick) => {
+      expect(tick.runTimeSec === null || tick.runTimeSec <= 2).toBe(true);
+    });
 
     controller.stop();
     await Promise.resolve();

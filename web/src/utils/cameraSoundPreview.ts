@@ -7,6 +7,7 @@ export interface CameraSoundPreviewSegment {
 }
 
 const MASTER_GAIN = 0.9;
+const HAZARD_VOLUME_BOOST_PERCENT = 20;
 const FADE_IN_MS = 8;
 const FUNDAMENTAL_MIX = 0.78;
 const HARMONIC_MIX = 0.22;
@@ -60,11 +61,21 @@ function closeAudioContextSafely(ctx: AudioContext): void {
   }
 }
 
+export function previewVolumePercent(
+  scenario: CameraSoundTestScenario,
+  volumePercent: number,
+): number {
+  const base = Math.min(100, Math.max(0, volumePercent));
+  if (scenario !== 'hazard' || base <= 0) return base;
+  return Math.min(100, base + HAZARD_VOLUME_BOOST_PERCENT);
+}
+
 export function playCameraSoundPreview(
   scenario: CameraSoundTestScenario,
   volumePercent: number,
 ): boolean {
   if (!isValidCameraSoundVolume(volumePercent) || volumePercent <= 0) return false;
+  const effectiveVolumePercent = previewVolumePercent(scenario, volumePercent);
   const AudioCtor = getAudioContextCtor();
   if (!AudioCtor) return false;
 
@@ -78,7 +89,7 @@ export function playCameraSoundPreview(
   let totalDurationMs = 0;
   try {
     const master = ctx.createGain();
-    master.gain.value = MASTER_GAIN * (volumePercent / 100);
+    master.gain.value = MASTER_GAIN * (effectiveVolumePercent / 100);
     master.connect(ctx.destination);
 
     let cursor = ctx.currentTime + 0.01;

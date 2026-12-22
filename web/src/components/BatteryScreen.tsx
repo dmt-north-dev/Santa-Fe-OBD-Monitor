@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import type {
   DashboardSettings,
   StatusLevel,
@@ -23,6 +23,7 @@ import {
   type GaugeZone,
   type VoltmeterGaugeHandle,
 } from './battery/VoltmeterGauge3D';
+import { EcuAccStandbyContext, EcuLiveDataContext } from './ui/ThermalGauge';
 
 interface BatteryScreenProps {
   telemetry: TelemetryData;
@@ -206,6 +207,8 @@ export const BatteryScreen = memo(function BatteryScreen({
   const obdGraphRef = useRef<LiveVoltageGraphHandle | null>(null);
 
   const isLight = resolvedTheme === 'light';
+  const isEcuLive = useContext(EcuLiveDataContext) ?? true;
+  const isAccStandby = useContext(EcuAccStandbyContext) === true;
   const glowEnabled = settings?.rpmGlow ?? true;
   const accentTheme = settings?.accentTheme ?? 'cyan';
 
@@ -213,9 +216,9 @@ export const BatteryScreen = memo(function BatteryScreen({
   const rawObd = telemetry?.obdVoltage;
   const rawCrank = telemetry?.minCrankVoltage;
 
-  const ecuValid = isFiniteNumber(rawEcu) && rawEcu > 0;
+  const ecuValid = isEcuLive && isFiniteNumber(rawEcu) && rawEcu > 0;
   const obdValid = isFiniteNumber(rawObd) && rawObd > 0;
-  const crankValid = isFiniteNumber(rawCrank) && rawCrank > 0;
+  const crankValid = isEcuLive && isFiniteNumber(rawCrank) && rawCrank > 0;
 
   const lowWarnV = isFiniteNumber(settings?.lowVoltageWarnV)
     ? settings.lowVoltageWarnV
@@ -223,11 +226,11 @@ export const BatteryScreen = memo(function BatteryScreen({
 
   const ecuStatus = ecuValid
     ? getVoltageStatus(rawEcu, lowWarnV, telemetry?.rpm)
-    : { level: 'nodata' as const, label: 'Нет данных' };
+    : { level: 'nodata' as const, label: isAccStandby ? '—' : 'Нет данных' };
 
   const obdStatus = obdValid
     ? getObdVoltageStatus(rawObd, lowWarnV)
-    : { level: 'nodata' as const, label: 'Нет данных' };
+    : { level: 'nodata' as const, label: isAccStandby ? '—' : 'Нет данных' };
 
   const delta =
     ecuValid && obdValid ? getVoltageDelta(rawEcu, rawObd) : null;
@@ -659,7 +662,9 @@ export const BatteryScreen = memo(function BatteryScreen({
   const obdGraphCaption =
     obdMinusEcu !== null
       ? `ELM327 · дельта ${obdMinusEcu >= 0 ? '+' : '−'}${Math.abs(obdMinusEcu).toFixed(2)} В от ЭБУ`
-      : 'ELM327 · нет данных';
+      : isAccStandby && obdValid
+        ? 'ELM327 · —'
+        : 'ELM327 · нет данных';
 
   // Crank minimum optical track geometry (9.0 V .. 13.0 V)
   const crankText = crankValid ? rawCrank.toFixed(2) : '—';

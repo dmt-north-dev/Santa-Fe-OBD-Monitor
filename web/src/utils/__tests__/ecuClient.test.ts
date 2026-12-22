@@ -155,6 +155,61 @@ describe("EcuObdClient ACC standby and watchdog state", () => {
     expect(patches.at(-1)).toMatchObject({ rpm: 900, coolantTempC: 82 });
   });
 
+  it("emits connection state on standby flag changes and clears it when the stream goes stale", () => {
+    const standbyEvents: Array<{ status: string; isAccStandby: boolean }> = [];
+    const client = new EcuObdClient({
+      onTelemetry: () => {},
+      onConnectionChange: (state) =>
+        standbyEvents.push({ status: state.status, isAccStandby: state.isAccStandby }),
+      onHoursTick: () => {},
+    });
+    const fakeLink = {
+      kind: "elm" as const,
+      source: "serial" as const,
+      adapterName: "USB ELM327",
+      transport: { disconnect: () => Promise.resolve() },
+      elm: { resetHeaderCache: () => {} },
+      controller: { stop: () => {} },
+      unsubscribe: () => {},
+    };
+    const internal = client as unknown as {
+      link: unknown;
+      handleElmSnapshot: (link: unknown, snapshot: TelemetryState) => void;
+    };
+    internal.link = fakeLink;
+
+    internal.handleElmSnapshot(
+      fakeLink,
+      connectedSnapshot({ isAccStandby: true, obdVoltageV: 12.4 }),
+    );
+    expect(client.getConnectionState().isAccStandby).toBe(true);
+    expect(standbyEvents.at(-1)).toEqual({ status: "connected", isAccStandby: true });
+
+    const beforeRepeat = standbyEvents.length;
+    internal.handleElmSnapshot(
+      fakeLink,
+      connectedSnapshot({ isAccStandby: true, obdVoltageV: 12.3 }),
+    );
+    expect(standbyEvents.length).toBe(beforeRepeat);
+
+    internal.handleElmSnapshot(
+      fakeLink,
+      connectedSnapshot({ isAccStandby: false, rpm: 900 }),
+    );
+    expect(client.getConnectionState().isAccStandby).toBe(false);
+    expect(standbyEvents.at(-1)).toEqual({ status: "connected", isAccStandby: false });
+
+    internal.handleElmSnapshot(
+      fakeLink,
+      connectedSnapshot({ isAccStandby: true, obdVoltageV: 12.2 }),
+    );
+    expect(client.getConnectionState().isAccStandby).toBe(true);
+
+    client.markStreamStale("stale");
+    expect(client.getConnectionState().isAccStandby).toBe(false);
+    expect(standbyEvents.at(-1)).toEqual({ status: "error", isAccStandby: false });
+  });
+
   it("markBridgeActive updates lastFrameAt and markStreamStale clears it and flags error", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-14T10:00:00Z"));

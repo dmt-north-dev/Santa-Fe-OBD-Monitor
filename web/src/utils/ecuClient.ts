@@ -32,6 +32,7 @@ export const INITIAL_ECU_CONNECTION: EcuConnectionState = {
   protocol: null,
   lastFrameAt: null,
   errorMessage: null,
+  isAccStandby: false,
 };
 
 export function isWebSerialSupported(): boolean {
@@ -218,7 +219,11 @@ export class EcuObdClient {
   }
 
   private emitState(patch: Partial<EcuConnectionState>): void {
-    this.state = { ...this.state, ...patch };
+    const next = { ...this.state, ...patch };
+    if (next.status !== 'connected') {
+      next.isAccStandby = false;
+    }
+    this.state = next;
     this.callbacks.onConnectionChange(this.state);
   }
 
@@ -445,7 +450,8 @@ export class EcuObdClient {
       if (
         this.state.status !== 'connected' ||
         this.state.errorMessage !== null ||
-        this.state.transport !== 'serial'
+        this.state.transport !== 'serial' ||
+        this.state.isAccStandby !== this.accStandby
       ) {
         this.emitState({
           status: 'connected',
@@ -454,6 +460,7 @@ export class EcuObdClient {
           protocol: ELM_PROTOCOL,
           lastFrameAt: now,
           errorMessage: null,
+          isAccStandby: this.accStandby,
         });
       }
       if (patch && Object.keys(patch).length > 0) {
@@ -488,6 +495,7 @@ export class EcuObdClient {
       protocol: ELM_PROTOCOL,
       lastFrameAt: now,
       errorMessage: null,
+      isAccStandby: false,
     });
   }
 

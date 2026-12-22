@@ -6,6 +6,7 @@ interface GearIndicatorProps {
   gear: number; // 1..6 when selector === 'D', 0 otherwise
   glow?: boolean;
   numberClassName: string;
+  hasData?: boolean;
 }
 
 const GEARS = [1, 2, 3, 4, 5, 6];
@@ -34,20 +35,24 @@ export function GearIndicator({
   gear,
   glow = true,
   numberClassName,
+  hasData = true,
 }: GearIndicatorProps) {
   const tone = getGearModeTone(selector);
-  const isDrive = selector === 'D';
-  const isReverse = selector === 'R';
+  const colorVar = hasData ? tone.colorVar : 'var(--text-muted)';
+  const isDrive = hasData && selector === 'D';
+  const isReverse = hasData && selector === 'R';
   const hasValidDriveGear =
     isDrive && Number.isFinite(gear) && Math.round(gear) >= 1;
   const clampedGear = hasValidDriveGear
     ? Math.min(6, Math.round(gear))
     : 0;
-  const display = isDrive
-    ? hasValidDriveGear
-      ? String(clampedGear)
-      : 'D'
-    : selector;
+  const display = !hasData
+    ? '—'
+    : isDrive
+      ? hasValidDriveGear
+        ? String(clampedGear)
+        : 'D'
+      : selector;
   const activeIdx = clampedGear - 1;
   const activeCenterCalc = hasValidDriveGear
     ? getColumnCenterCalc(activeIdx)
@@ -60,10 +65,10 @@ export function GearIndicator({
         <span
           className={`font-telemetry font-semibold leading-[0.88] tracking-[-0.03em] transition-colors duration-150 lg:translate-y-[16px] ${numberClassName}`}
           style={{
-            color: tone.colorVar,
+            color: colorVar,
             textShadow:
-              glow && tone.tone !== 'neutral'
-                ? `0 0 22px color-mix(in srgb, ${tone.colorVar} 34%, transparent)`
+              glow && tone.tone !== 'neutral' && hasData
+                ? `0 0 22px color-mix(in srgb, ${colorVar} 34%, transparent)`
                 : 'none',
           }}
         >
@@ -319,10 +324,14 @@ export function GearIndicator({
                 <p
                   className="font-ui text-center text-[11px] font-semibold uppercase leading-none tracking-[0.08em]"
                   style={{
-                    color: tone.tone === 'reverse' ? tone.colorVar : 'var(--text-secondary)',
+                    color: !hasData
+                      ? 'var(--text-muted)'
+                      : tone.tone === 'reverse'
+                        ? tone.colorVar
+                        : 'var(--text-secondary)',
                   }}
                 >
-                  {tone.modeLabel}
+                  {hasData ? tone.modeLabel : '—'}
                 </p>
               </div>
             )}
