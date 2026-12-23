@@ -132,13 +132,18 @@ describe('cameraBridge', () => {
     expect(isValidCameraSoundVolume('70' as unknown as number)).toBe(false);
     expect(sanitizeCameraSoundVolume('70')).toBe(70);
     expect(sanitizeCameraSoundChannel('main')).toBe('main');
+    expect(sanitizeCameraSoundChannel('navigation')).toBe('navigation');
+    expect(sanitizeCameraSoundChannel('alarm')).toBe('alarm');
+    expect(sanitizeCameraSoundChannel('notification')).toBe('notification');
     expect(sanitizeCameraSoundChannel(' Bluetooth ')).toBe('bluetooth');
-    expect(sanitizeCameraSoundChannel('speaker')).toBe('speaker');
+    expect(sanitizeCameraSoundChannel('speaker')).toBe('main');
     expect(sanitizeCameraSoundChannel('hdmi')).toBe('main');
     expect(sanitizeCameraSoundChannel(2)).toBe('main');
     expect(formatCameraSoundChannelLabel('main')).toBe('Основной');
+    expect(formatCameraSoundChannelLabel('navigation')).toBe('Навигация');
+    expect(formatCameraSoundChannelLabel('alarm')).toBe('Будильник');
+    expect(formatCameraSoundChannelLabel('notification')).toBe('Уведомления');
     expect(formatCameraSoundChannelLabel('bluetooth')).toBe('Bluetooth');
-    expect(formatCameraSoundChannelLabel('speaker')).toBe('Динамик');
 
     const parsed = parseCameraStateJson(
       JSON.stringify({
@@ -227,7 +232,7 @@ describe('cameraBridge', () => {
     expect(requestNativeCameraHazardSoundEnabled(true)).toBe(false);
     expect(requestNativeCameraSoundVolume(50)).toBe(false);
     expect(requestNativeCameraSoundDuckMusic(true)).toBe(false);
-    expect(requestNativeCameraSoundChannel('speaker')).toBe(false);
+    expect(requestNativeCameraSoundChannel('alarm')).toBe(false);
     expect(requestNativeCameraWarnWithoutOverspeed(false)).toBe(false);
     expect(requestNativePlayCameraSoundTest('overspeed')).toBe(false);
     expect(requestNativeImportCameraDb()).toBe(false);

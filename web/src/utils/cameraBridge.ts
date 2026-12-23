@@ -1,7 +1,12 @@
 import { getNativeBridgeApi } from '../data/transport/NativeBridgeTransport';
 
 export type CameraAlertLevel = 'none' | 'in_zone' | 'overspeed';
-export type CameraSoundChannel = 'main' | 'bluetooth' | 'speaker';
+export type CameraSoundChannel =
+  | 'main'
+  | 'navigation'
+  | 'alarm'
+  | 'notification'
+  | 'bluetooth';
 export type CameraSoundTestScenario = 'test' | 'camera_in_zone' | 'overspeed' | 'hazard';
 
 export interface CameraUiState {
@@ -35,8 +40,10 @@ export const CAMERA_SOUND_CHANNEL_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: 'main', label: 'Основной' },
+  { value: 'navigation', label: 'Навигация' },
+  { value: 'alarm', label: 'Будильник' },
+  { value: 'notification', label: 'Уведомления' },
   { value: 'bluetooth', label: 'Bluetooth' },
-  { value: 'speaker', label: 'Динамик' },
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

@@ -10,16 +10,40 @@ import org.junit.Test
 class AlertSoundRoutingTest {
 
     @Test
-    fun `main and speaker alerts use media attributes like the head unit player so radio keeps playing`() {
+    fun `main alerts use media attributes and stream music`() {
         val expectedMedia = AlertAudioPolicy.mediaSpec()
         assertEquals(expectedMedia, AlertAudioPolicy.specFor(CameraSoundChannel.MAIN))
-        assertEquals(expectedMedia, AlertAudioPolicy.specFor(CameraSoundChannel.SPEAKER))
         assertEquals(AudioAttributes.USAGE_MEDIA, expectedMedia.usage)
         assertEquals(AudioAttributes.CONTENT_TYPE_MUSIC, expectedMedia.contentType)
         assertEquals(AudioManager.STREAM_MUSIC, expectedMedia.legacyStreamType)
-        assertEquals(1, expectedMedia.usage)
-        assertEquals(2, expectedMedia.contentType)
-        assertEquals(3, expectedMedia.legacyStreamType)
+        assertEquals(AudioManager.STREAM_MUSIC, AlertAudioPolicy.fallbackStreamFor(CameraSoundChannel.MAIN))
+    }
+
+    @Test
+    fun `navigation alarm and notification channels use distinct non-media attributes`() {
+        val navigation = AlertAudioPolicy.specFor(CameraSoundChannel.NAVIGATION)
+        assertEquals(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE, navigation.usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_SONIFICATION, navigation.contentType)
+        assertEquals(null, navigation.legacyStreamType)
+        assertEquals(
+            AudioManager.STREAM_NOTIFICATION,
+            AlertAudioPolicy.fallbackStreamFor(CameraSoundChannel.NAVIGATION),
+        )
+
+        val alarm = AlertAudioPolicy.specFor(CameraSoundChannel.ALARM)
+        assertEquals(AudioAttributes.USAGE_ALARM, alarm.usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_SONIFICATION, alarm.contentType)
+        assertEquals(AudioManager.STREAM_ALARM, alarm.legacyStreamType)
+        assertEquals(AudioManager.STREAM_ALARM, AlertAudioPolicy.fallbackStreamFor(CameraSoundChannel.ALARM))
+
+        val notification = AlertAudioPolicy.specFor(CameraSoundChannel.NOTIFICATION)
+        assertEquals(AudioAttributes.USAGE_NOTIFICATION, notification.usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_SONIFICATION, notification.contentType)
+        assertEquals(AudioManager.STREAM_NOTIFICATION, notification.legacyStreamType)
+        assertEquals(
+            AudioManager.STREAM_NOTIFICATION,
+            AlertAudioPolicy.fallbackStreamFor(CameraSoundChannel.NOTIFICATION),
+        )
     }
 
     @Test
@@ -29,26 +53,20 @@ class AlertSoundRoutingTest {
         assertEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION, expectedVoice.usage)
         assertEquals(AudioAttributes.CONTENT_TYPE_SPEECH, expectedVoice.contentType)
         assertEquals(AudioManager.STREAM_VOICE_CALL, expectedVoice.legacyStreamType)
+        assertEquals(
+            AudioManager.STREAM_VOICE_CALL,
+            AlertAudioPolicy.fallbackStreamFor(CameraSoundChannel.BLUETOOTH),
+        )
     }
 
     @Test
     fun `sco is started only for bluetooth when it is not already on`() {
         assertTrue(AlertSoundRouting.shouldStartSco(CameraSoundChannel.BLUETOOTH, scoAlreadyOn = false))
         assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.BLUETOOTH, scoAlreadyOn = true))
-        assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.SPEAKER, scoAlreadyOn = false))
         assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.MAIN, scoAlreadyOn = false))
-    }
-
-    @Test
-    fun `speaker routing never stops an active bluetooth scoop`() {
-        val speakerRouting = AlertSoundRouting.RoutingState(
-            previousSpeakerphoneOn = true,
-            startedSco = false,
-        )
-        assertFalse(AlertSoundRouting.shouldStopSco(speakerRouting))
-        assertTrue(AlertSoundRouting.shouldRestoreSpeakerphone(speakerRouting))
-        assertFalse(AlertSoundRouting.shouldRestoreMode(speakerRouting))
-        assertFalse(AlertSoundRouting.shouldRestoreCommunicationDevice(speakerRouting))
+        assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.NAVIGATION, scoAlreadyOn = false))
+        assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.ALARM, scoAlreadyOn = false))
+        assertFalse(AlertSoundRouting.shouldStartSco(CameraSoundChannel.NOTIFICATION, scoAlreadyOn = false))
     }
 
     @Test
@@ -97,7 +115,6 @@ class AlertSoundRoutingTest {
     fun `missing routing state restores nothing`() {
         assertFalse(AlertSoundRouting.shouldStopSco(null))
         assertFalse(AlertSoundRouting.shouldRestoreMode(null))
-        assertFalse(AlertSoundRouting.shouldRestoreSpeakerphone(null))
         assertFalse(AlertSoundRouting.shouldRestoreCommunicationDevice(null))
     }
 }

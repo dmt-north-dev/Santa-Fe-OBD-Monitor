@@ -250,11 +250,16 @@ class CameraSoundPolicyTest {
     @Test
     fun `sound channel parses wire values and falls back to main`() {
         assertEquals("main", CameraSoundChannel.MAIN.wireValue)
+        assertEquals("navigation", CameraSoundChannel.NAVIGATION.wireValue)
+        assertEquals("alarm", CameraSoundChannel.ALARM.wireValue)
+        assertEquals("notification", CameraSoundChannel.NOTIFICATION.wireValue)
         assertEquals("bluetooth", CameraSoundChannel.BLUETOOTH.wireValue)
-        assertEquals("speaker", CameraSoundChannel.SPEAKER.wireValue)
         assertEquals(CameraSoundChannel.MAIN, CameraSoundChannel.fromWire("main"))
+        assertEquals(CameraSoundChannel.NAVIGATION, CameraSoundChannel.fromWire(" NAVIGATION "))
+        assertEquals(CameraSoundChannel.ALARM, CameraSoundChannel.fromWire("alarm"))
+        assertEquals(CameraSoundChannel.NOTIFICATION, CameraSoundChannel.fromWire("notification"))
         assertEquals(CameraSoundChannel.BLUETOOTH, CameraSoundChannel.fromWire("bluetooth"))
-        assertEquals(CameraSoundChannel.SPEAKER, CameraSoundChannel.fromWire(" SPEAKER "))
+        assertEquals(CameraSoundChannel.MAIN, CameraSoundChannel.fromWire("speaker"))
         assertEquals(CameraSoundChannel.MAIN, CameraSoundChannel.fromWire("bogus"))
     }
 }

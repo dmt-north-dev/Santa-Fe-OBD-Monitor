@@ -40,8 +40,11 @@ class CameraSettingsTest {
     @Test
     fun `sound channel sanitizer maps wire values to enum`() {
         assertEquals(CameraSoundChannel.MAIN, CameraSettings.sanitizeSoundChannel("main"))
+        assertEquals(CameraSoundChannel.NAVIGATION, CameraSettings.sanitizeSoundChannel("navigation"))
+        assertEquals(CameraSoundChannel.ALARM, CameraSettings.sanitizeSoundChannel("alarm"))
+        assertEquals(CameraSoundChannel.NOTIFICATION, CameraSettings.sanitizeSoundChannel("notification"))
         assertEquals(CameraSoundChannel.BLUETOOTH, CameraSettings.sanitizeSoundChannel("bluetooth"))
-        assertEquals(CameraSoundChannel.SPEAKER, CameraSettings.sanitizeSoundChannel("speaker"))
+        assertEquals(CameraSoundChannel.MAIN, CameraSettings.sanitizeSoundChannel("speaker"))
         assertEquals(CameraSoundChannel.MAIN, CameraSettings.sanitizeSoundChannel("unknown"))
     }
 

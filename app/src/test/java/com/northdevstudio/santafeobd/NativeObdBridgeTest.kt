@@ -596,7 +596,7 @@ class NativeObdBridgeTest {
             }
             bridge.onSetCameraSoundDuckMusic = { value -> soundDuckMusic = value; true }
             bridge.onSetCameraSoundChannel = { value ->
-                if (value !in listOf("main", "bluetooth", "speaker")) {
+                if (value !in listOf("main", "navigation", "alarm", "notification", "bluetooth")) {
                     false
                 } else {
                     soundChannel = value
@@ -625,10 +625,10 @@ class NativeObdBridgeTest {
             assertEquals(55, soundVolume)
             assertTrue(bridge.setCameraSoundDuckMusic(true))
             assertTrue(soundDuckMusic)
-            assertFalse(bridge.setCameraSoundChannel("wired"))
+            assertFalse(bridge.setCameraSoundChannel("speaker"))
             assertEquals("", soundChannel)
-            assertTrue(bridge.setCameraSoundChannel("speaker"))
-            assertEquals("speaker", soundChannel)
+            assertTrue(bridge.setCameraSoundChannel("alarm"))
+            assertEquals("alarm", soundChannel)
             assertTrue(bridge.setCameraWarnWithoutOverspeed(true))
             assertTrue(warnWithoutOverspeed)
             assertTrue(bridge.playCameraSoundTest("overspeed"))

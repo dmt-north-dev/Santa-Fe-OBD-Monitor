@@ -10,8 +10,10 @@ enum class CameraSoundCue {
 
 enum class CameraSoundChannel(val wireValue: String) {
     MAIN("main"),
+    NAVIGATION("navigation"),
+    ALARM("alarm"),
+    NOTIFICATION("notification"),
     BLUETOOTH("bluetooth"),
-    SPEAKER("speaker"),
     ;
 
     companion object {

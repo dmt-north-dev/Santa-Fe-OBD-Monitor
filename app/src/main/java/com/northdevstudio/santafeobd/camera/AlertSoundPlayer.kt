@@ -25,7 +25,7 @@ import kotlin.math.sin
 /**
  * Synthesized alert cues for camera zones and hazards (no audio assets, no voice).
  * Plays independently of WebView visibility, honors volume, optional transient ducking and
- * output-channel routing (default / Bluetooth SCO / built-in speaker) on a best-effort basis.
+ * output-channel selection (main / navigation / alarm / notification / Bluetooth SCO) best-effort.
  */
 object AlertSoundPlayer {
     private const val SAMPLE_RATE = 44100
@@ -244,14 +244,10 @@ object AlertSoundPlayer {
         audioManager: AudioManager?,
         channel: CameraSoundChannel,
     ): AudioDeviceInfo? {
-        val wantedType = when (channel) {
-            CameraSoundChannel.MAIN -> return null
-            CameraSoundChannel.BLUETOOTH -> AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-            CameraSoundChannel.SPEAKER -> AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        }
+        if (channel != CameraSoundChannel.BLUETOOTH) return null
         return runCatching {
             audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                ?.firstOrNull { it.type == wantedType }
+                ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
         }.getOrNull()
     }
 
@@ -262,83 +258,66 @@ object AlertSoundPlayer {
         channel: CameraSoundChannel,
         token: Int,
     ): ActiveRouting? {
-        if (audioManager == null) return null
-        return when (channel) {
-            CameraSoundChannel.MAIN -> null
-            CameraSoundChannel.SPEAKER -> {
-                val previousSpeaker = runCatching { audioManager.isSpeakerphoneOn }.getOrNull()
-                if (preferredDeviceFor(audioManager, channel) == null && previousSpeaker == false) {
-                    runCatching { audioManager.isSpeakerphoneOn = true }
-                    ActiveRouting(
-                        AlertSoundRouting.RoutingState(previousSpeakerphoneOn = previousSpeaker),
-                    )
-                } else {
-                    null
-                }
-            }
+        if (audioManager == null || channel != CameraSoundChannel.BLUETOOTH) return null
+        val previousMode = runCatching { audioManager.mode }.getOrNull()
+        val previousScoOn = runCatching { audioManager.isBluetoothScoOn }.getOrDefault(false)
+        val switchMode = AlertSoundRouting.shouldSwitchCommunicationMode(
+            previousMode = previousMode,
+            inCallMode = AudioManager.MODE_IN_CALL,
+        )
+        if (switchMode) {
+            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+        }
 
-            CameraSoundChannel.BLUETOOTH -> {
-                val previousMode = runCatching { audioManager.mode }.getOrNull()
-                val previousScoOn = runCatching { audioManager.isBluetoothScoOn }.getOrDefault(false)
-                val switchMode = AlertSoundRouting.shouldSwitchCommunicationMode(
-                    previousMode = previousMode,
-                    inCallMode = AudioManager.MODE_IN_CALL,
-                )
-                if (switchMode) {
-                    runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
-                }
-
-                var previousCommDevice: AudioDeviceInfo? = null
-                var changedCommDevice = false
-                var alreadyOnScoDevice = false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasBluetoothConnect(context)) {
-                    val scoDevice = runCatching {
-                        audioManager.availableCommunicationDevices
-                            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                    }.getOrNull()
-                    val currentComm = runCatching { audioManager.communicationDevice }.getOrNull()
-                    alreadyOnScoDevice = currentComm?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                    if (scoDevice != null && !alreadyOnScoDevice) {
-                        previousCommDevice = currentComm
-                        changedCommDevice = runCatching { audioManager.setCommunicationDevice(scoDevice) }
-                            .getOrDefault(false)
-                    }
-                }
-
-                var startedSco = false
-                if (changedCommDevice) {
-                    val deadline = SystemClock.elapsedRealtime() + SCO_CONNECT_TIMEOUT_MS
-                    while (
-                        token == requestSeq.get() &&
-                        SystemClock.elapsedRealtime() < deadline &&
-                        runCatching { audioManager.communicationDevice?.type }.getOrNull() != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                    ) {
-                        Thread.sleep(25L)
-                    }
-                } else if (AlertSoundRouting.shouldStartSco(channel, previousScoOn, alreadyOnScoDevice)) {
-                    startedSco = runCatching { audioManager.startBluetoothSco() }.isSuccess
-                    if (startedSco) {
-                        val deadline = SystemClock.elapsedRealtime() + SCO_CONNECT_TIMEOUT_MS
-                        while (
-                            token == requestSeq.get() &&
-                            SystemClock.elapsedRealtime() < deadline &&
-                            runCatching { audioManager.isBluetoothScoOn }.getOrDefault(false).not()
-                        ) {
-                            Thread.sleep(25L)
-                        }
-                    }
-                }
-
-                ActiveRouting(
-                    state = AlertSoundRouting.RoutingState(
-                        previousMode = if (switchMode) previousMode else null,
-                        startedSco = startedSco,
-                        changedCommunicationDevice = changedCommDevice,
-                    ),
-                    previousCommunicationDevice = previousCommDevice,
-                )
+        var previousCommDevice: AudioDeviceInfo? = null
+        var changedCommDevice = false
+        var alreadyOnScoDevice = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasBluetoothConnect(context)) {
+            val scoDevice = runCatching {
+                audioManager.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            }.getOrNull()
+            val currentComm = runCatching { audioManager.communicationDevice }.getOrNull()
+            alreadyOnScoDevice = currentComm?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            if (scoDevice != null && !alreadyOnScoDevice) {
+                previousCommDevice = currentComm
+                changedCommDevice = runCatching { audioManager.setCommunicationDevice(scoDevice) }
+                    .getOrDefault(false)
             }
         }
+
+        var startedSco = false
+        if (changedCommDevice) {
+            val deadline = SystemClock.elapsedRealtime() + SCO_CONNECT_TIMEOUT_MS
+            while (
+                token == requestSeq.get() &&
+                SystemClock.elapsedRealtime() < deadline &&
+                runCatching { audioManager.communicationDevice?.type }.getOrNull() != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            ) {
+                Thread.sleep(25L)
+            }
+        } else if (AlertSoundRouting.shouldStartSco(channel, previousScoOn, alreadyOnScoDevice)) {
+            startedSco = runCatching { audioManager.startBluetoothSco() }.isSuccess
+            if (startedSco) {
+                val deadline = SystemClock.elapsedRealtime() + SCO_CONNECT_TIMEOUT_MS
+                while (
+                    token == requestSeq.get() &&
+                    SystemClock.elapsedRealtime() < deadline &&
+                    runCatching { audioManager.isBluetoothScoOn }.getOrDefault(false).not()
+                ) {
+                    Thread.sleep(25L)
+                }
+            }
+        }
+
+        return ActiveRouting(
+            state = AlertSoundRouting.RoutingState(
+                previousMode = if (switchMode) previousMode else null,
+                startedSco = startedSco,
+                changedCommunicationDevice = changedCommDevice,
+            ),
+            previousCommunicationDevice = previousCommDevice,
+        )
     }
 
     private fun hasBluetoothConnect(context: Context): Boolean =
@@ -364,11 +343,6 @@ object AlertSoundPlayer {
         if (AlertSoundRouting.shouldStopSco(state)) {
             runCatching { audioManager.stopBluetoothSco() }
             runCatching { audioManager.isBluetoothScoOn = false }
-        }
-        if (AlertSoundRouting.shouldRestoreSpeakerphone(state)) {
-            state.previousSpeakerphoneOn?.let { previous ->
-                runCatching { audioManager.isSpeakerphoneOn = previous }
-            }
         }
         if (AlertSoundRouting.shouldRestoreMode(state)) {
             state.previousMode?.let { previous ->
@@ -441,11 +415,7 @@ object AlertSoundPlayer {
         channel: CameraSoundChannel,
     ) {
         try {
-            val stream = if (channel == CameraSoundChannel.BLUETOOTH) {
-                AudioManager.STREAM_VOICE_CALL
-            } else {
-                AudioManager.STREAM_MUSIC
-            }
+            val stream = AlertAudioPolicy.fallbackStreamFor(channel)
             val generator = ToneGenerator(stream, volumePercent.coerceIn(1, 100))
             when (pattern) {
                 CuePattern.OVERSPEED_ALERT -> {

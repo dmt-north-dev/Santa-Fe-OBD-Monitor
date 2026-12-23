@@ -2,12 +2,11 @@ package com.northdevstudio.santafeobd.camera
 
 /**
  * Pure routing rules for [AlertSoundPlayer]. Kept free of Android audio APIs so the
- * SCO/speaker restore decisions can be unit tested on the JVM.
+ * Bluetooth SCO restore decisions can be unit tested on the JVM.
  */
 object AlertSoundRouting {
     data class RoutingState(
         val previousMode: Int? = null,
-        val previousSpeakerphoneOn: Boolean? = null,
         val startedSco: Boolean = false,
         val changedCommunicationDevice: Boolean = false,
     )
@@ -27,9 +26,6 @@ object AlertSoundRouting {
     fun shouldStopSco(routing: RoutingState?): Boolean = routing?.startedSco == true
 
     fun shouldRestoreMode(routing: RoutingState?): Boolean = routing?.previousMode != null
-
-    fun shouldRestoreSpeakerphone(routing: RoutingState?): Boolean =
-        routing?.previousSpeakerphoneOn != null
 
     fun shouldRestoreCommunicationDevice(routing: RoutingState?): Boolean =
         routing?.changedCommunicationDevice == true
