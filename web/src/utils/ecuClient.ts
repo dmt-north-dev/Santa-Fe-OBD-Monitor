@@ -89,9 +89,32 @@ export function mapSnapshotToPatch(  snapshot: TelemetryState,
   } else if (standby) {
     patch.speedKmh = 0;
   }
-  if (snapshot.coolantTempC !== null) patch.coolantTempC = snapshot.coolantTempC;
-  if (snapshot.cvvtOilTempC !== null) patch.oilTempC = snapshot.cvvtOilTempC;
-  if (snapshot.atfTempC !== null) patch.atfTempC = snapshot.atfTempC;
+  const clearedFields: NonNullable<TelemetryData['availableFields']> = {};
+  let hasClearedFields = false;
+  if (snapshot.coolantTempC !== null) {
+    patch.coolantTempC = snapshot.coolantTempC;
+  } else if (standby) {
+    patch.coolantTempC = 0;
+    clearedFields.coolantTempC = false;
+    hasClearedFields = true;
+  }
+  if (snapshot.cvvtOilTempC !== null) {
+    patch.oilTempC = snapshot.cvvtOilTempC;
+  } else if (standby) {
+    patch.oilTempC = 0;
+    clearedFields.oilTempC = false;
+    hasClearedFields = true;
+  }
+  if (snapshot.atfTempC !== null) {
+    patch.atfTempC = snapshot.atfTempC;
+  } else if (standby) {
+    patch.atfTempC = 0;
+    clearedFields.atfTempC = false;
+    hasClearedFields = true;
+  }
+  if (hasClearedFields) {
+    patch.availableFields = clearedFields;
+  }
   if (snapshot.mapKpa !== null) patch.mapKpa = snapshot.mapKpa;
   if (snapshot.engineLoadPct !== null) patch.engineLoadPct = snapshot.engineLoadPct;
 

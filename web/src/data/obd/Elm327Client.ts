@@ -1,6 +1,7 @@
 import type { LogDirection, TerminalLogEntry } from "../../domain/model/types";
 import { IsoTpAssembler } from "../../domain/parser/IsoTpAssembler";
 import type { ObdTransport } from "../transport/ObdTransport";
+import { waitForDelay } from "./backgroundTick";
 
 const RESET_TIMEOUT_MS = 2000;
 const DEFAULT_TIMEOUT_MS = 1000;
@@ -133,7 +134,7 @@ export class Elm327Client {
       this.currentHeader = null;
       try {
         const resetResponse = await this.executeLocked("ATZ", RESET_TIMEOUT_MS);
-        await new Promise((resolve) => globalThis.setTimeout(resolve, INIT_SETTLE_DELAY_MS));
+        await waitForDelay(INIT_SETTLE_DELAY_MS);
 
         const initCommands = [
           "ATE0",

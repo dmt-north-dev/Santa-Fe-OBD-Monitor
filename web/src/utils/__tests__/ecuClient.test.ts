@@ -62,17 +62,26 @@ describe("mapSnapshotToPatch", () => {
     expect(patch?.gear).toBe(0);
   });
 
-  it("zeros rpm/speed in ACC standby even when ECU fields are null", () => {
+  it("zeros rpm/speed and clears stale temps in ACC standby when ECU fields are null", () => {
     const patch = mapSnapshotToPatch(
       connectedSnapshot({
         isAccStandby: true,
         rpm: null,
         speedKmh: null,
+        coolantTempC: null,
+        cvvtOilTempC: null,
+        atfTempC: null,
         obdVoltageV: 12.5,
       }),
     );
     expect(patch?.rpm).toBe(0);
     expect(patch?.speedKmh).toBe(0);
+    expect(patch?.coolantTempC).toBe(0);
+    expect(patch?.oilTempC).toBe(0);
+    expect(patch?.atfTempC).toBe(0);
+    expect(patch?.availableFields?.coolantTempC).toBe(false);
+    expect(patch?.availableFields?.oilTempC).toBe(false);
+    expect(patch?.availableFields?.atfTempC).toBe(false);
     expect(patch?.obdVoltage).toBe(12.5);
   });
 

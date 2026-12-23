@@ -45,11 +45,11 @@ import {
 import { installBackgroundTickBridge } from './data/obd/backgroundTick';
 import { getNativeBridgeApi } from './data/transport/NativeBridgeTransport';
 import {
+  buildFloatingPillPayload,
+  createFloatingPillDispatcher,
   cssColorToHex,
   playAlertChime,
   resolvePillTemps,
-  syncFloatingPill,
-  type FloatingPillResourceStatus,
 } from './utils/floatingPillBridge';
 import {
   openNativeLocationSettings,
@@ -432,20 +432,18 @@ export default function App() {
   const [clock, setClock] = useState(formatNow);
 
   const resolvedTheme = resolveThemeMode(settings.themeMode, systemPrefersDark);
-  const pillHours = Math.round(engineHours.currentHours * 10) / 10;
-  const pillLimit = engineHours.limitHours;
+  const resolvedThemeRef = useRef<'dark' | 'light'>(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
   const isAccStandby = ecuConnection.status === 'connected' && ecuConnection.isAccStandby;
   const isEcuLive = ecuConnection.status === 'connected' && !isAccStandby;
-  const pillTemps = resolvePillTemps(isEcuLive, telemetry.coolantTempC, telemetry.atfTempC);
+  const pillTemps = resolvePillTemps(
+    isEcuLive,
+    telemetry.coolantTempC,
+    telemetry.atfTempC,
+    telemetry.availableFields,
+  );
   const pillCoolantC = pillTemps.coolantTempC;
   const pillAtfC = pillTemps.atfTempC;
-  const pillRecording = isEcuLive && telemetry.rpm > 0;
-  const pillResourceStatus: FloatingPillResourceStatus =
-    pillLimit > 0 && pillHours >= pillLimit
-      ? 'crit'
-      : pillLimit > 0 && pillHours / pillLimit >= 0.85
-        ? 'warn'
-        : 'ok';
   const tripRecorder = useTripRecorder({
     store: liveTelemetryStoreRef.current,
     isEcuLive,
@@ -479,6 +477,42 @@ export default function App() {
   );
   const pillAlertRef = useRef<PillAlertSelection | null>(pillAlert);
   pillAlertRef.current = pillAlert;
+  const warmupBannerTextRef = useRef<string>('');
+  const pillAccentColorsRef = useRef<{ accentHex: string; accentOnSolidHex: string }>({
+    accentHex: resolvedTheme === 'light' ? '#0369A1' : '#38BDF8',
+    accentOnSolidHex: resolvedTheme === 'light' ? '#FFFFFF' : '#071520',
+  });
+  const pillDispatcherRef = useRef(createFloatingPillDispatcher());
+
+  const pushFloatingPillNow = useCallback(
+    (overrides?: {
+      engineHours?: EngineHoursState;
+      telemetry?: TelemetryData;
+      isEcuLive?: boolean;
+      pillAlert?: PillAlertSelection | null;
+      warmupBannerText?: string;
+      force?: boolean;
+    }) => {
+      const payload = buildFloatingPillPayload({
+        settings: settingsRef.current,
+        resolvedTheme: resolvedThemeRef.current,
+        accentHex: pillAccentColorsRef.current.accentHex,
+        accentOnSolidHex: pillAccentColorsRef.current.accentOnSolidHex,
+        engineHours: overrides?.engineHours ?? engineHoursRef.current,
+        telemetry: overrides?.telemetry ?? telemetryRef.current,
+        isEcuLive: overrides?.isEcuLive ?? ecuConnectedRef.current,
+        pillAlert:
+          overrides && 'pillAlert' in overrides
+            ? (overrides.pillAlert ?? null)
+            : pillAlertRef.current,
+        warmupBannerText:
+          overrides?.warmupBannerText ?? warmupBannerTextRef.current,
+      });
+      pillDispatcherRef.current.dispatch(payload, { force: overrides?.force });
+    },
+    [],
+  );
+
   const pillAlertControllerRef = useRef(createPillAlertSoundController());
   const appVisibleRef = useRef<boolean>(
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
@@ -545,7 +579,17 @@ export default function App() {
     if (fuelAlertLevelRef.current === next) return;
     fuelAlertLevelRef.current = next;
     setFuelAlertLevel(next);
-  }, []);
+    const nextAlerts = computeSystemAlerts({
+      isConnected: ecuConnectedRef.current,
+      telemetry: currentTelemetry,
+      engineHours: engineHoursRef.current,
+      settings: settingsRef.current,
+      fuelAlertLevel: next,
+    });
+    const nextPillAlert = selectPriorityPillAlert(nextAlerts, ecuConnectedRef.current);
+    pillAlertRef.current = nextPillAlert;
+    pushFloatingPillNow({ pillAlert: nextPillAlert });
+  }, [pushFloatingPillNow]);
 
   useEffect(() => {
     const id = window.setInterval(evaluateFuelAlert, 1000);
@@ -561,15 +605,20 @@ export default function App() {
     if (forceSound || settingsRef.current.warmupSoundEnabled) {
       playAlertChime('ready');
     }
-    setWarmupBannerText(`ДВС прогрет · ${rounded} °C`);
+    const text = `ДВС прогрет · ${rounded} °C`;
+    warmupBannerTextRef.current = text;
+    setWarmupBannerText(text);
+    pushFloatingPillNow({ warmupBannerText: text });
     if (warmupBannerTimerRef.current !== null) {
       window.clearTimeout(warmupBannerTimerRef.current);
     }
     warmupBannerTimerRef.current = window.setTimeout(() => {
       warmupBannerTimerRef.current = null;
+      warmupBannerTextRef.current = '';
       setWarmupBannerText('');
+      pushFloatingPillNow({ warmupBannerText: '' });
     }, WARMUP_BANNER_DURATION_MS);
-  }, []);
+  }, [pushFloatingPillNow]);
 
   const evaluateWarmup = useCallback(() => {
     const currentSettings = settingsRef.current;
@@ -602,8 +651,10 @@ export default function App() {
       window.clearTimeout(warmupBannerTimerRef.current);
       warmupBannerTimerRef.current = null;
     }
+    warmupBannerTextRef.current = '';
     setWarmupBannerText('');
-  }, [settings.warmupNotifyEnabled]);
+    pushFloatingPillNow({ warmupBannerText: '' });
+  }, [settings.warmupNotifyEnabled, pushFloatingPillNow]);
 
   useEffect(() => {
     return () => {
@@ -760,8 +811,8 @@ export default function App() {
 
   const handleConnectionChange = useCallback(
     (nextState: EcuConnectionState) => {
-      ecuConnectedRef.current =
-        nextState.status === 'connected' && !nextState.isAccStandby;
+      const nextLive = nextState.status === 'connected' && !nextState.isAccStandby;
+      ecuConnectedRef.current = nextLive;
       setEcuConnection(nextState);
       if (nextState.status === 'disconnected' || nextState.status === 'error') {
         reportEngineActive(false);
@@ -775,12 +826,34 @@ export default function App() {
         if (dirtyEngineHoursRef.current) {
           flushEngineHoursStorage();
         }
-        commitTelemetryToRoot(createEmptyTelemetry(trackerRef.current));
+        const empty = createEmptyTelemetry(trackerRef.current);
+        commitTelemetryToRoot(empty);
+        pillAlertRef.current = null;
+        pushFloatingPillNow({
+          telemetry: empty,
+          isEcuLive: false,
+          pillAlert: null,
+        });
+        return;
       }
+      const nextAlerts = computeSystemAlerts({
+        isConnected: nextLive,
+        telemetry: telemetryRef.current,
+        engineHours: engineHoursRef.current,
+        settings: settingsRef.current,
+        fuelAlertLevel: fuelAlertLevelRef.current,
+      });
+      const nextPillAlert = selectPriorityPillAlert(nextAlerts, nextLive);
+      pillAlertRef.current = nextPillAlert;
+      pushFloatingPillNow({
+        isEcuLive: nextLive,
+        pillAlert: nextPillAlert,
+      });
     },
     [
       commitTelemetryToRoot,
       flushEngineHoursStorage,
+      pushFloatingPillNow,
       reportEngineActive,
       resetBridgeLive,
       resetFuelHistory,
@@ -792,6 +865,20 @@ export default function App() {
     telemetryRef.current = next;
     liveTelemetryStoreRef.current.publish(next);
     evaluateWarmup();
+
+    const nextAlerts = computeSystemAlerts({
+      isConnected: ecuConnectedRef.current,
+      telemetry: next,
+      engineHours: engineHoursRef.current,
+      settings: settingsRef.current,
+      fuelAlertLevel: fuelAlertLevelRef.current,
+    });
+    const nextPillAlert = selectPriorityPillAlert(nextAlerts, ecuConnectedRef.current);
+    pillAlertRef.current = nextPillAlert;
+    pushFloatingPillNow({
+      telemetry: next,
+      pillAlert: nextPillAlert,
+    });
 
     const nowMs = getMonoMs();
     if (
@@ -838,7 +925,7 @@ export default function App() {
       lastRootTelemetryCommitAtRef.current = nowMs;
       setTelemetry(next);
     }
-  }, [evaluateWarmup]);
+  }, [evaluateWarmup, pushFloatingPillNow]);
 
   const handleHoursTick = useCallback(
     (tick: EngineHoursTick) => {
@@ -856,13 +943,15 @@ export default function App() {
       if (!changed) return;
       dirtyEngineHoursRef.current = true;
 
+      const mirrored = mirrorTrackerToUiHours(engineHoursRef.current, next);
+      pushFloatingPillNow({ engineHours: mirrored });
+
       const now = Date.now();
       if (
         didTripClose(prev, next) ||
         now - lastHoursUiMirrorAtRef.current >= HOURS_UI_MIRROR_INTERVAL_MS
       ) {
         lastHoursUiMirrorAtRef.current = now;
-        const mirrored = mirrorTrackerToUiHours(engineHoursRef.current, next);
         engineHoursRef.current = mirrored;
         setEngineHours(mirrored);
         const patchedTelemetry = {
@@ -873,12 +962,15 @@ export default function App() {
       }
 
       if (now - lastEngineHoursSaveAtRef.current >= HOURS_SAVE_THROTTLE_MS) {
-        flushEngineHoursStorage(
-          mirrorTrackerToUiHours(engineHoursRef.current, next),
-        );
+        flushEngineHoursStorage(mirrored);
       }
     },
-    [commitTelemetryToRoot, flushEngineHoursStorage, reportEngineActive],
+    [
+      commitTelemetryToRoot,
+      flushEngineHoursStorage,
+      pushFloatingPillNow,
+      reportEngineActive,
+    ],
   );
 
   // Initialize real ELM327 / OBD-II client and native Android head-unit bridge hook
@@ -940,6 +1032,7 @@ export default function App() {
     window.addEventListener('santafe-ecu-data', onCustomEcuEvent);
 
     const resumeNativeUsb = () => {
+      pushFloatingPillNow({ force: true });
       const activeClient = ecuClientRef.current;
       const nativeApi = getNativeBridgeApi();
       if (!activeClient || !nativeApi) {
@@ -976,6 +1069,7 @@ export default function App() {
     mergeIncomingTelemetry,
     handleConnectionChange,
     handleHoursTick,
+    pushFloatingPillNow,
     resetBridgeLive,
     resetFuelHistory,
   ]);
@@ -1120,12 +1214,27 @@ export default function App() {
       root.style.removeProperty('--font-telemetry');
       root.style.removeProperty('--telemetry-weight');
     }
+
+    if (typeof window !== 'undefined') {
+      const styles = window.getComputedStyle(root);
+      const fallbackAccent = resolvedTheme === 'light' ? '#0369A1' : '#38BDF8';
+      const fallbackOnSolid = resolvedTheme === 'light' ? '#FFFFFF' : '#071520';
+      pillAccentColorsRef.current = {
+        accentHex: cssColorToHex(styles.getPropertyValue('--accent'), fallbackAccent),
+        accentOnSolidHex: cssColorToHex(
+          styles.getPropertyValue('--accent-on-solid'),
+          fallbackOnSolid,
+        ),
+      };
+      pushFloatingPillNow();
+    }
   }, [
     resolvedTheme,
     settings.telemetryFont,
     settings.accentTheme,
     settings.contrastMode,
     activeCustomFont,
+    pushFloatingPillNow,
   ]);
 
   // Sync selected accent theme to Android native splash preferences
@@ -1137,41 +1246,10 @@ export default function App() {
     }
   }, [settings.accentTheme]);
 
-  // Sync floating engine-hours pill state & resolved accent tokens to the Android overlay service
+  // Sync floating pill state for settings, manual oil resets, and initial mount.
+  // Live telemetry/hours updates also dispatch directly from their callbacks without waiting for React.
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const styles = window.getComputedStyle(document.documentElement);
-    const fallbackAccent = resolvedTheme === 'light' ? '#0369A1' : '#38BDF8';
-    const fallbackOnSolid = resolvedTheme === 'light' ? '#FFFFFF' : '#071520';
-    const alertActive = settings.floatingPillAlertEscalation && pillAlert !== null;
-    syncFloatingPill({
-      enabled: settings.floatingPillEnabled,
-      visibility: settings.floatingPillVisibility,
-      hazardsEnabled: settings.floatingPillHazards,
-      contentMode: settings.floatingPillContentMode,
-      sizeMode: settings.floatingPillSizeMode,
-      theme: settings.floatingPillTheme,
-      resolvedAppTheme: resolvedTheme,
-      accentHex: cssColorToHex(styles.getPropertyValue('--accent'), fallbackAccent),
-      accentOnSolidHex: cssColorToHex(
-        styles.getPropertyValue('--accent-on-solid'),
-        fallbackOnSolid,
-      ),
-      hours: pillHours,
-      limit: pillLimit,
-      recording: pillRecording,
-      resourceStatus: pillResourceStatus,
-      coolantTempC: pillCoolantC,
-      atfTempC: pillAtfC,
-      isEcuLive,
-      longPressCycleEnabled: settings.floatingPillLongPressCycle,
-      alertEscalationEnabled: settings.floatingPillAlertEscalation,
-      alertLevel: alertActive && pillAlert ? pillAlert.level : 'none',
-      alertLabel: alertActive && pillAlert ? pillAlert.label : '',
-      alertTargetTab: alertActive && pillAlert ? pillAlert.targetTab : '',
-      alertTabCaption: alertActive && pillAlert ? pillAlert.tabCaption : '',
-      infoBannerText: warmupBannerText,
-    });
+    pushFloatingPillNow();
   }, [
     settings.floatingPillEnabled,
     settings.floatingPillVisibility,
@@ -1182,16 +1260,16 @@ export default function App() {
     settings.floatingPillTheme,
     settings.floatingPillAlertEscalation,
     settings.accentTheme,
+    settings.contrastMode,
     resolvedTheme,
-    pillHours,
-    pillLimit,
-    pillRecording,
-    pillResourceStatus,
+    engineHours.currentHours,
+    engineHours.limitHours,
     isEcuLive,
     pillCoolantC,
     pillAtfC,
     pillAlert,
     warmupBannerText,
+    pushFloatingPillNow,
   ]);
 
   // Signal native Android splash overlay (and browser preview splash) once fonts & first 2 frames paint

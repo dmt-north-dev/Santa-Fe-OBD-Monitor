@@ -52,13 +52,25 @@ export function mergeTelemetryPatch(
   if (typeof patch.rpm === 'number' && Number.isFinite(patch.rpm)) {
     nextAvailable.rpm = true;
   }
-  if (typeof patch.coolantTempC === 'number' && Number.isFinite(patch.coolantTempC)) {
+  if (
+    typeof patch.coolantTempC === 'number' &&
+    Number.isFinite(patch.coolantTempC) &&
+    patch.availableFields?.coolantTempC !== false
+  ) {
     nextAvailable.coolantTempC = true;
   }
-  if (typeof patch.atfTempC === 'number' && Number.isFinite(patch.atfTempC)) {
+  if (
+    typeof patch.atfTempC === 'number' &&
+    Number.isFinite(patch.atfTempC) &&
+    patch.availableFields?.atfTempC !== false
+  ) {
     nextAvailable.atfTempC = true;
   }
-  if (typeof patch.oilTempC === 'number' && Number.isFinite(patch.oilTempC)) {
+  if (
+    typeof patch.oilTempC === 'number' &&
+    Number.isFinite(patch.oilTempC) &&
+    patch.availableFields?.oilTempC !== false
+  ) {
     nextAvailable.oilTempC = true;
   }
   if (typeof patch.mapKpa === 'number' && Number.isFinite(patch.mapKpa)) {

@@ -48,4 +48,15 @@ object FloatingPillFgsPolicy {
         val locationNeedsService = hasLocationPermission && cameraLocationActive
         return overlayNeedsService || locationNeedsService
     }
+
+    /**
+     * Avoids calling `startForegroundService` on every live telemetry tick when the service is
+     * already running and listening to [FloatingPillState] updates on the main thread.
+     */
+    fun shouldStartServiceOnWebUpdate(
+        serviceRunning: Boolean,
+        keepAlive: Boolean,
+        overlayNeeded: Boolean,
+        isAppInForeground: Boolean,
+    ): Boolean = !serviceRunning && keepAlive && (overlayNeeded || isAppInForeground)
 }

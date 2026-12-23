@@ -57,6 +57,45 @@ test('mergeTelemetryPatch clears fuel availability on explicit null but ignores 
   assert.equal(recovered.availableFields?.stftPct, false);
 });
 
+test('mergeTelemetryPatch clears temperature availability on ACC standby reset and restores on live frames', () => {
+  const live = mergeTelemetryPatch(EMPTY_ECU_TELEMETRY, {
+    coolantTempC: 91,
+    atfTempC: 84,
+    oilTempC: 88,
+  });
+  assert.equal(live.availableFields?.coolantTempC, true);
+  assert.equal(live.availableFields?.atfTempC, true);
+  assert.equal(live.availableFields?.oilTempC, true);
+
+  const standby = mergeTelemetryPatch(live, {
+    rpm: 0,
+    speedKmh: 0,
+    coolantTempC: 0,
+    atfTempC: 0,
+    oilTempC: 0,
+    availableFields: {
+      coolantTempC: false,
+      atfTempC: false,
+      oilTempC: false,
+    },
+  });
+  assert.equal(standby.coolantTempC, 0);
+  assert.equal(standby.atfTempC, 0);
+  assert.equal(standby.oilTempC, 0);
+  assert.equal(standby.availableFields?.coolantTempC, false);
+  assert.equal(standby.availableFields?.atfTempC, false);
+  assert.equal(standby.availableFields?.oilTempC, false);
+
+  const afterRestart = mergeTelemetryPatch(standby, { rpm: 850 });
+  assert.equal(afterRestart.availableFields?.coolantTempC, false);
+  assert.equal(afterRestart.availableFields?.atfTempC, false);
+
+  const freshCoolant = mergeTelemetryPatch(afterRestart, { coolantTempC: 48 });
+  assert.equal(freshCoolant.coolantTempC, 48);
+  assert.equal(freshCoolant.availableFields?.coolantTempC, true);
+  assert.equal(freshCoolant.availableFields?.atfTempC, false);
+});
+
 test('liveTelemetryStore delivers updates synchronously to subscribers and supports unsubscribe', () => {
   const store = createLiveTelemetryStore(EMPTY_ECU_TELEMETRY);
   const received: number[] = [];

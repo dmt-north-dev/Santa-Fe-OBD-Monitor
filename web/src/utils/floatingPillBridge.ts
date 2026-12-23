@@ -1,10 +1,15 @@
 import { getNativeBridgeApi } from '../data/transport/NativeBridgeTransport';
 import type {
+  DashboardSettings,
+  EngineHoursState,
   FloatingPillContentMode,
   FloatingPillSizeMode,
   FloatingPillTheme,
   FloatingPillVisibility,
+  TelemetryData,
+  TelemetryFieldAvailability,
 } from '../types/dashboard';
+import type { PillAlertSelection } from './pillAlertEscalation';
 
 export type FloatingPillResourceStatus = 'ok' | 'warn' | 'crit';
 export type FloatingPillAlertLevel = 'none' | 'warn' | 'crit';
@@ -41,16 +46,133 @@ export interface PillTempSnapshot {
   atfTempC: number | null;
 }
 
-/** Rounds live ECU temperatures to whole degrees; null means "no data" (never a fake 0°). */
+export interface BuildFloatingPillPayloadInput {
+  settings: DashboardSettings;
+  resolvedTheme: 'dark' | 'light';
+  accentHex: string;
+  accentOnSolidHex: string;
+  engineHours: EngineHoursState;
+  telemetry: TelemetryData;
+  isEcuLive: boolean;
+  pillAlert: PillAlertSelection | null;
+  warmupBannerText: string;
+}
+
+export interface FloatingPillDispatcher {
+  dispatch: (payload: FloatingPillPayload, options?: { force?: boolean }) => boolean;
+  reset: () => void;
+}
+
+/**
+ * Rounds live ECU temperatures to whole degrees; null means "no data" (never a fake 0°).
+ * When `availableFields` is supplied, channels without a confirmed frame stay null.
+ */
 export function resolvePillTemps(
   isEcuLive: boolean,
   coolantTempC: number,
   atfTempC: number,
+  availableFields?: TelemetryFieldAvailability,
 ): PillTempSnapshot {
   if (!isEcuLive) return { coolantTempC: null, atfTempC: null };
+  const hasCoolant = availableFields ? availableFields.coolantTempC === true : true;
+  const hasAtf = availableFields ? availableFields.atfTempC === true : true;
   return {
-    coolantTempC: Number.isFinite(coolantTempC) ? Math.round(coolantTempC) : null,
-    atfTempC: Number.isFinite(atfTempC) ? Math.round(atfTempC) : null,
+    coolantTempC:
+      hasCoolant && Number.isFinite(coolantTempC) ? Math.round(coolantTempC) : null,
+    atfTempC: hasAtf && Number.isFinite(atfTempC) ? Math.round(atfTempC) : null,
+  };
+}
+
+export function buildFloatingPillPayload({
+  settings,
+  resolvedTheme,
+  accentHex,
+  accentOnSolidHex,
+  engineHours,
+  telemetry,
+  isEcuLive,
+  pillAlert,
+  warmupBannerText,
+}: BuildFloatingPillPayloadInput): FloatingPillPayload {
+  const pillHours = Math.round(engineHours.currentHours * 10) / 10;
+  const pillLimit = engineHours.limitHours;
+  const pillTemps = resolvePillTemps(
+    isEcuLive,
+    telemetry.coolantTempC,
+    telemetry.atfTempC,
+    telemetry.availableFields,
+  );
+  const resourceStatus: FloatingPillResourceStatus =
+    pillLimit > 0 && pillHours >= pillLimit
+      ? 'crit'
+      : pillLimit > 0 && pillHours / pillLimit >= 0.85
+        ? 'warn'
+        : 'ok';
+  const alertActive = settings.floatingPillAlertEscalation && pillAlert !== null;
+
+  return {
+    enabled: settings.floatingPillEnabled,
+    visibility: settings.floatingPillVisibility,
+    hazardsEnabled: settings.floatingPillHazards,
+    contentMode: settings.floatingPillContentMode,
+    sizeMode: settings.floatingPillSizeMode,
+    theme: settings.floatingPillTheme,
+    resolvedAppTheme: resolvedTheme,
+    accentHex,
+    accentOnSolidHex,
+    hours: pillHours,
+    limit: pillLimit,
+    recording: isEcuLive && telemetry.rpm > 0,
+    resourceStatus,
+    coolantTempC: pillTemps.coolantTempC,
+    atfTempC: pillTemps.atfTempC,
+    isEcuLive,
+    longPressCycleEnabled: settings.floatingPillLongPressCycle,
+    alertEscalationEnabled: settings.floatingPillAlertEscalation,
+    alertLevel: alertActive && pillAlert ? pillAlert.level : 'none',
+    alertLabel: alertActive && pillAlert ? pillAlert.label : '',
+    alertTargetTab: alertActive && pillAlert ? pillAlert.targetTab : '',
+    alertTabCaption: alertActive && pillAlert ? pillAlert.tabCaption : '',
+    infoBannerText: warmupBannerText,
+  };
+}
+
+function sendFloatingPillJson(json: string): boolean {
+  try {
+    const api = getNativeBridgeApi();
+    if (typeof api?.updateFloatingPill !== 'function') {
+      return false;
+    }
+    api.updateFloatingPill(json);
+    return true;
+  } catch (error) {
+    if (import.meta.env.DEV) {
+      console.debug('Синхронизация плавающей пилюли пропущена', error);
+    }
+    return false;
+  }
+}
+
+export function createFloatingPillDispatcher(
+  sendJson: (json: string) => boolean = sendFloatingPillJson,
+): FloatingPillDispatcher {
+  let lastSentJson: string | null = null;
+
+  return {
+    dispatch(payload: FloatingPillPayload, options?: { force?: boolean }): boolean {
+      const json = JSON.stringify(payload);
+      if (!options?.force && json === lastSentJson) {
+        return false;
+      }
+      const sent = sendJson(json);
+      if (sent) {
+        lastSentJson = json;
+      }
+      return sent;
+    },
+    reset(): void {
+      lastSentJson = null;
+    },
   };
 }
 

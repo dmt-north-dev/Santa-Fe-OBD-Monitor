@@ -140,4 +140,48 @@ class FloatingPillFgsPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `web updates skip startForegroundService when service is already running`() {
+        assertFalse(
+            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                serviceRunning = true,
+                keepAlive = true,
+                overlayNeeded = true,
+                isAppInForeground = true,
+            ),
+        )
+        assertTrue(
+            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                serviceRunning = false,
+                keepAlive = true,
+                overlayNeeded = true,
+                isAppInForeground = false,
+            ),
+        )
+        assertTrue(
+            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                serviceRunning = false,
+                keepAlive = true,
+                overlayNeeded = false,
+                isAppInForeground = true,
+            ),
+        )
+        assertFalse(
+            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                serviceRunning = false,
+                keepAlive = true,
+                overlayNeeded = false,
+                isAppInForeground = false,
+            ),
+        )
+        assertFalse(
+            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                serviceRunning = false,
+                keepAlive = false,
+                overlayNeeded = true,
+                isAppInForeground = true,
+            ),
+        )
+    }
 }

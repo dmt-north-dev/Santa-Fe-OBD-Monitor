@@ -30,6 +30,22 @@ data class FloatingPillPayload(
     val alertTabCaption: String = "",
     val infoBannerText: String = "",
 ) {
+    /**
+     * Strips ephemeral live ECU telemetry and transient alerts when restoring a cached payload
+     * on service startup so stale readings from a prior trip never masquerade as live data.
+     */
+    fun sanitizeForRestore(): FloatingPillPayload = copy(
+        recording = false,
+        coolantTempC = null,
+        atfTempC = null,
+        isEcuLive = false,
+        alertLevel = "none",
+        alertLabel = "",
+        alertTargetTab = "",
+        alertTabCaption = "",
+        infoBannerText = "",
+    )
+
     companion object {
         private const val MAX_ALERT_LABEL_CHARS = 40
         private const val MAX_INFO_BANNER_CHARS = 48

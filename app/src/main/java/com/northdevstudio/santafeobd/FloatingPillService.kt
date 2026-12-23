@@ -609,7 +609,7 @@ class FloatingPillService : Service() {
         runCatching {
             val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getString(KEY_PAYLOAD, null) ?: return
-            val parsed = FloatingPillPayload.parse(raw) ?: return
+            val parsed = FloatingPillPayload.parse(raw)?.sanitizeForRestore() ?: return
             if (FloatingPillState.current == FloatingPillPayload()) {
                 FloatingPillState.updatePayload(parsed)
             }
@@ -747,7 +747,14 @@ class FloatingPillService : Service() {
                         cameraAlertActive = cameraAlertActive,
                     )
                     if (keepAlive) {
-                        if (overlayNeeded || FloatingPillState.isAppInForeground) {
+                        if (
+                            FloatingPillFgsPolicy.shouldStartServiceOnWebUpdate(
+                                serviceRunning = FloatingPillState.listener != null,
+                                keepAlive = keepAlive,
+                                overlayNeeded = overlayNeeded,
+                                isAppInForeground = FloatingPillState.isAppInForeground,
+                            )
+                        ) {
                             ContextCompat.startForegroundService(
                                 app,
                                 Intent(app, FloatingPillService::class.java),
